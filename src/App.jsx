@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -12,6 +12,8 @@ import {
   Sliders,
   Sparkles,
   Star,
+  Save,
+  Trash2,
 } from 'lucide-react';
 
 // ============================================================================
@@ -98,6 +100,19 @@ function hydraulicWidth(shape) {
 }
 
 function ringCentroid(ring) {
+  // Area-weighted centroid; falls back to the vertex average for degenerate rings
+  let a2 = 0;
+  let ax = 0;
+  let ay = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const [x0, y0] = ring[i];
+    const [x1, y1] = ring[i + 1];
+    const cross = x0 * y1 - x1 * y0;
+    a2 += cross;
+    ax += (x0 + x1) * cross;
+    ay += (y0 + y1) * cross;
+  }
+  if (Math.abs(a2) > 1e-9) return [round(ax / (3 * a2), 3), round(ay / (3 * a2), 3)];
   const n = Math.max(1, ring.length - 1);
   let sx = 0;
   let sy = 0;
@@ -106,6 +121,16 @@ function ringCentroid(ring) {
     sy += ring[i][1];
   }
   return [round(sx / n, 3), round(sy / n, 3)];
+}
+
+function pointInRing(x, y, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 2; i < ring.length - 1; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
 }
 
 function sampleArc(cx, cy, rx, ry, startRad, endRad, segments = 16) {
@@ -151,7 +176,7 @@ function clipPolygonHalfPlane(pts, ax, ay, bx, by) {
     const dy2 = p2[1] - p1[1];
     const denom = dx1 * dy2 - dy1 * dx2;
     if (Math.abs(denom) < 1e-9) return p2;
-    const t = ((p1[0] - ax) * dy1 - (p1[1] - ay) * dx1) / -denom;
+    const t = ((p1[0] - ax) * dy1 - (p1[1] - ay) * dx1) / denom;
     return [p1[0] + t * dx2, p1[1] + t * dy2];
   };
   const out = [];
@@ -181,26 +206,62 @@ function clipRingToConvexPolygon(subject, clipPoly) {
   return out;
 }
 
-function buildRugOutline(w, h, shape) {
-  if (shape === 'rect' || shape === 'runner') {
+const isRectRug = (shape) => shape === 'rect' || shape === 'runner';
+
+function buildRugOutline(w, h, shape, inset = 0) {
+  if (isRectRug(shape)) {
     return closeRing([[0, 0], [w, 0], [w, h], [0, h]]);
   }
-  const rx = w / 2;
-  const ry = shape === 'round' ? Math.min(w, h) / 2 : h / 2;
-  return closeRing(sampleArc(w / 2, h / 2, rx, ry, 0, Math.PI * 2, 72));
+  const rx = w / 2 - inset;
+  const ry = (shape === 'round' ? Math.min(w, h) / 2 : h / 2) - inset;
+  return closeRing(sampleArc(w / 2, h / 2, Math.max(1, rx), Math.max(1, ry), 0, Math.PI * 2, 72));
 }
 
-function clipShapesToRug(shapes, w, h, shape) {
+// On round and oval rugs the field sits inside the border band (inset); border pieces use the full outline.
+function clipShapesToRug(shapes, w, h, shape, inset = 0) {
   const outline = buildRugOutline(w, h, shape);
+  const inner = inset > 0 && !isRectRug(shape) ? buildRugOutline(w, h, shape, inset) : outline;
   const out = [];
   let seq = 0;
   for (const s of shapes) {
-    const clipped = clipRingToConvexPolygon(s.rings[0], outline);
+    const clipped = clipRingToConvexPolygon(s.rings[0], s.border ? outline : inner);
     if (clipped.length >= 4 && ringArea(clipped) > 0.05) {
-      out.push({ id: `${s.id}_c${seq++}`, role: s.role, rings: [clipped] });
+      out.push({ id: `${s.id}_c${seq++}`, role: s.role, rings: [clipped], ...(s.border ? { border: true } : {}) });
     }
   }
   return out;
+}
+
+/** What actually shows: later shapes are drawn over earlier ones, so sample the rug and credit the topmost piece. */
+function visibleAreas(shapes, W, H) {
+  const step = Math.max(0.2, Math.sqrt((W * H) / 40000));
+  const boxes = shapes.map((s) => {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const [x, y] of s.rings[0]) {
+      x0 = Math.min(x0, x);
+      y0 = Math.min(y0, y);
+      x1 = Math.max(x1, x);
+      y1 = Math.max(y1, y);
+    }
+    return [x0, y0, x1, y1];
+  });
+  const areas = {};
+  const cell = step * step;
+  for (let y = step / 2; y < H; y += step) {
+    for (let x = step / 2; x < W; x += step) {
+      for (let i = shapes.length - 1; i >= 0; i--) {
+        const b = boxes[i];
+        if (x < b[0] || x > b[2] || y < b[1] || y > b[3]) continue;
+        if (!pointInRing(x, y, shapes[i].rings[0])) continue;
+        areas[shapes[i].role] = (areas[shapes[i].role] || 0) + cell;
+        break;
+      }
+    }
+  }
+  return areas;
 }
 
 // ============================================================================
@@ -541,6 +602,54 @@ const PALETTES = [
   },
 ];
 
+// Generated palettes: muted, dye-like colors with the role contrast a rug needs
+// (dark reads against light; accent stands out; ground stays quiet).
+function hslHex(h, s, l) {
+  h = ((h % 360) + 360) % 360; s /= 100; l /= 100;
+  const k = (n) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  return '#' + [f(0), f(8), f(4)].map((x) => Math.round(x * 255).toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+const PALETTE_SCHEMES = ['complementary', 'analogous', 'triad', 'split'];
+
+function generatePalette(seed) {
+  const rng = createRng(`palette:${seed}`);
+  const scheme = rng.pick(PALETTE_SCHEMES);
+  const base = rng.float(0, 360);
+  const offsets = {
+    complementary: [0, 180, rng.float(25, 55)],
+    analogous: [0, rng.pick([-35, 35]), rng.pick([-70, 70])],
+    triad: [0, 120, 240],
+    split: [0, 150, 210],
+  }[scheme];
+  const [hDark, hMed, hAcc] = offsets.map((o) => base + o);
+  const warmCream = rng.float(32, 52);
+  return {
+    scheme,
+    roles: {
+      dark: hslHex(hDark, rng.float(22, 45), rng.float(11, 19)),
+      medium: hslHex(hMed, rng.float(35, 58), rng.float(32, 44)),
+      light: hslHex(warmCream, rng.float(25, 50), rng.float(86, 92)),
+      accent: hslHex(hAcc, rng.float(45, 65), rng.float(48, 58)),
+      ground: rng.chance(0.65)
+        ? hslHex(warmCream + rng.float(-8, 8), rng.float(12, 28), rng.float(72, 82))
+        : hslHex(hDark + rng.float(-15, 15), rng.float(18, 32), rng.float(26, 34)),
+    },
+  };
+}
+
+const SAVED_PALETTES_KEY = 'patternRecipes.savedPalettes';
+function loadSavedPalettes() {
+  try {
+    const v = JSON.parse(localStorage.getItem(SAVED_PALETTES_KEY) || '[]');
+    return Array.isArray(v) ? v.filter((p) => p && p.id && p.roles) : [];
+  } catch {
+    return [];
+  }
+}
+
 const RUG_PRESETS = [
   { label: '24×36', w: 24, h: 36, shape: 'rect' },
   { label: '36×48', w: 36, h: 48, shape: 'rect' },
@@ -601,6 +710,15 @@ function mirrorCellV(c) { return { ...c, flipX: !c.flipX, rotation: (180 - c.rot
 function rotateCell(c, d) { return { ...c, rotation: (c.rotation + d) % 360 }; }
 function mirrorCellDiag(c) { return rotateCell(mirrorCellH(c), 270); }
 
+const MIN_FEATURE_IN = 0.75;
+const unitWidthCache = {};
+function unitMinWidth(unitId) {
+  if (!(unitId in unitWidthCache)) {
+    unitWidthCache[unitId] = Math.min(...UNITS[unitId].build(4).map((p) => hydraulicWidth({ rings: [p.ring] })));
+  }
+  return unitWidthCache[unitId];
+}
+
 function buildBlock(rng, blockId, gridSize, symmetry) {
   const preset = TRADITIONAL_BLOCKS[blockId];
   if (preset && preset.pattern) {
@@ -618,7 +736,11 @@ function buildBlock(rng, blockId, gridSize, symmetry) {
   }
   const n = gridSize;
   const grid = Array.from({ length: n }, () => Array(n).fill(null));
-  const units = ['square', 'hst', 'qst', 'flying-geese', 'square-in-square', 'drunkards-path', 'snowball', 'diamond'];
+  // Only units whose narrowest piece can still be tufted at this cell size (blocks run ~9–12" wide)
+  const cellIn = 9 / n;
+  const units = ['square', 'hst', 'qst', 'flying-geese', 'square-in-square', 'drunkards-path', 'snowball', 'diamond'].filter(
+    (u) => u === 'square' || unitMinWidth(u) * cellIn >= MIN_FEATURE_IN * 0.45
+  );
   const roles = ['dark', 'medium', 'light'];
   const randCell = () => {
     const unit = rng.pick(units);
@@ -731,7 +853,37 @@ function buildSettingShapes(spec) {
   });
 
   // Borders
-  if (bIn > 0) {
+  if (bIn > 0 && !isRectRug(shape)) {
+    // Round and oval rugs: the border follows the edge as a band
+    const cx = W / 2;
+    const cy = H / 2;
+    const rx = W / 2;
+    const ry = shape === 'round' ? Math.min(W, H) / 2 : H / 2;
+    if (borderStyle === 'plain') {
+      // One full piece underneath; the field is drawn on top of it, leaving a band of border showing
+      shapes.push({ id: 'bring', role: borderRole, border: true, rings: [buildRugOutline(W, H, shape)] });
+    } else {
+      const perim = Math.PI * (3 * (rx + ry) - Math.sqrt((3 * rx + ry) * (rx + 3 * ry)));
+      const n = Math.max(12, 2 * Math.round(perim / bIn / 2));
+      const pt = (t, ins) => [cx + (rx - ins) * Math.cos(t), cy + (ry - ins) * Math.sin(t)];
+      for (let i = 0; i < n; i++) {
+        const t0 = (i / n) * Math.PI * 2;
+        const t1 = ((i + 1) / n) * Math.PI * 2;
+        const o0 = pt(t0, 0);
+        const o1 = pt(t1, 0);
+        const i0 = pt(t0, bIn);
+        const i1 = pt(t1, bIn);
+        if (borderStyle === 'piano-keys') {
+          shapes.push({ id: `bk_${i}`, role: i % 2 === 0 ? borderRole : 'light', border: true, rings: [closeRing([o0, o1, i1, i0])] });
+        } else {
+          shapes.push(
+            { id: `bk_${i}a`, role: borderRole, border: true, rings: [closeRing([o0, o1, i0])] },
+            { id: `bk_${i}b`, role: 'light', border: true, rings: [closeRing([o1, i1, i0])] }
+          );
+        }
+      }
+    }
+  } else if (bIn > 0) {
     if (borderStyle === 'plain') {
       shapes.push(
         rect('bt', borderRole, 0, 0, W, bIn),
@@ -845,7 +997,13 @@ function buildSettingShapes(spec) {
     }
   }
 
-  return clipShapesToRug(shapes, W, H, shape);
+  return clipShapesToRug(shapes, W, H, shape, bIn);
+}
+
+/** True when chaos threw away the block layout (and its border) for a freeform one. */
+function layoutReplaced(chaos) {
+  if (chaos.mode === 'chaotic') return true;
+  return chaos.mode === 'improvisational' && (chaos.stripVariance > 60 || chaos.symmetryBreak > 65);
 }
 
 // Pure-JS Voronoi via convex half-plane bisector clipping (zero external geometry deps)
@@ -864,7 +1022,7 @@ function buildVoronoiCrazyQuilt(rng, W, H, roles, count = 22) {
       const dx = ox - sx;
       const dy = oy - sy;
       // Bisector directed so (sx, sy) is on the left/inside side
-      cell = clipPolygonHalfPlane(cell, mx, my, mx + dy, my - dx);
+      cell = clipPolygonHalfPlane(cell, mx, my, mx - dy, my + dx);
       if (cell.length < 4) break;
     }
     if (cell.length >= 4 && ringArea(cell) > 0.25) {
@@ -1054,7 +1212,8 @@ function applyChaos(baseShapes, spec) {
     else shapes = buildFractureShapes(rng, rug.widthIn, rug.heightIn, roles);
   }
 
-  return clipShapesToRug(shapes, rug.widthIn, rug.heightIn, rug.shape);
+  const bIn = layoutReplaced(chaos) || spec.setting.borderStyle === 'none' ? 0 : spec.setting.borderIn;
+  return clipShapesToRug(shapes, rug.widthIn, rug.heightIn, rug.shape, bIn);
 }
 
 // ============================================================================
@@ -1080,23 +1239,49 @@ function validateShapes(shapes, spec) {
   };
 }
 
+const SYMMETRY_PHRASES = {
+  D4: 'arranged alike on all four sides and both diagonals',
+  C4: 'turned a quarter round each time, like a pinwheel',
+  C2: 'turned half round, so opposite corners match',
+  mirrorH: 'mirrored left to right',
+  mirrorV: 'mirrored top to bottom',
+  mirrorDiag: 'mirrored across the diagonal',
+  none: 'with no repeat, each square laid as it falls',
+};
+
+const BORDER_PHRASES = {
+  plain: (role) => `of ${role}`,
+  sawtooth: (role) => `in sawtooth, ${role} and light triangles`,
+  'piano-keys': (role) => `in piano keys, alternating ${role} and light`,
+};
+
 function buildRecipe(spec, shapes) {
   const roles = Array.from(new Set(shapes.map((s) => s.role)));
   const settingPhrase = SETTING_PHRASES[spec.setting.type] || 'set in regular rows';
-  const bIn = spec.setting.borderStyle === 'none' ? 0 : spec.setting.borderIn;
+  const replaced = layoutReplaced(spec.chaos);
+  const bIn = replaced || spec.setting.borderStyle === 'none' ? 0 : spec.setting.borderIn;
+  const symPhrase = SYMMETRY_PHRASES[spec.block.symmetry] || `with ${spec.block.symmetry} symmetry`;
+  const borderPhrase = (BORDER_PHRASES[spec.setting.borderStyle] || BORDER_PHRASES.plain)(spec.setting.borderRole);
+  const freeform =
+    spec.chaos.mode === 'chaotic'
+      ? `${spec.chaos.chaoticSub} fashion`
+      : spec.chaos.stripVariance > 60
+      ? 'irregular strips'
+      : 'housetop fashion';
   const modeNote =
     spec.chaos.mode === 'improvisational'
       ? ' Pieced freely by eye in the improvisational spirit, allowing strips and seams to wander.'
-      : spec.chaos.mode === 'chaotic'
-      ? ` Composed without a regular block grid (${spec.chaos.chaoticSub} fashion).`
       : '';
+  const layoutText = replaced
+    ? ` Composed without a regular block grid (${freeform}).`
+    : ` The block is ${spec.block.grid * spec.block.grid} squares (${spec.block.grid} by ${spec.block.grid}), ${symPhrase}. Set ${settingPhrase}.${bIn > 0 ? ` The border is ${bIn} inches wide, ${borderPhrase}.` : ''}`;
 
-  const periodText = `No. ${spec.catalogNo} — "${spec.name}." Tufted of ${roles.length} colors (${roles.join(', ')}). It is well to keep the ${roles[roles.length - 1] || 'light'} the same throughout. The block is ${spec.block.grid * spec.block.grid} squares (${spec.block.grid} by ${spec.block.grid}), arranged with ${spec.block.symmetry} symmetry. Set ${settingPhrase}.${bIn > 0 ? ` The border is ${bIn} inches wide, of ${spec.setting.borderRole}.` : ''}${modeNote} Any odds and ends may be used for the light if care is taken to keep them near the same shade. Rug ${spec.rug.widthIn} × ${spec.rug.heightIn} inches (${spec.rug.shape}).`;
+  const periodText = `No. ${spec.catalogNo} — "${spec.name}." Tufted of ${roles.length} colors (${roles.join(', ')}). It is well to keep the ${roles[roles.length - 1] || 'light'} the same throughout.${layoutText}${replaced ? '' : modeNote} Any odds and ends may be used for the light if care is taken to keep them near the same shade. Rug ${spec.rug.widthIn} × ${spec.rug.heightIn} inches (${spec.rug.shape}).`;
 
-  const areas = {};
-  for (const s of shapes) areas[s.role] = (areas[s.role] || 0) + shapeArea(s);
-  const yarnRows = Object.entries(areas).map(([role, sqIn], idx) => ({
-    number: idx + 1,
+  // Count only what shows (layered designs hide pieces underneath), numbered like the color-by-number sheet
+  const areas = visibleAreas(shapes, spec.rug.widthIn, spec.rug.heightIn);
+  const yarnRows = roles.filter((r) => areas[r] > 0).map((role) => [role, areas[role]]).map(([role, sqIn]) => ({
+    number: roles.indexOf(role) + 1,
     role,
     color: spec.palette.roles[role] || '#000000',
     areaSqIn: round(sqIn, 1),
@@ -1165,7 +1350,20 @@ function renderSvgString(spec, shapes, viewMode, mirrored, forDownload = false) 
         return `<path d="${d}" fill="#ffffff" stroke="#1c1917" stroke-width="0.08"${mirrorAttr}/>${label}`;
       })
       .join('');
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" ${sizeAttrs}><rect width="${w}" height="${h}" fill="#ffffff"/>${items}</svg>`;
+    const rowH = 1.3;
+    const legendH = round(0.8 + Math.ceil(roles.length / 2) * rowH, 3);
+    const colW = w / 2;
+    const legend = roles
+      .map((r, i) => {
+        const lx = round(0.6 + (i % 2) * colW, 3);
+        const ly = round(h + 0.6 + Math.floor(i / 2) * rowH, 3);
+        const fill = spec.palette.roles[r] || '#1c1917';
+        return `<rect x="${lx}" y="${ly}" width="0.9" height="0.9" fill="${fill}" stroke="#1c1917" stroke-width="0.04"/><text x="${round(lx + 1.2, 3)}" y="${round(ly + 0.45, 3)}" dominant-baseline="central" font-family="monospace" font-size="0.75" fill="#1c1917">${i + 1} = ${r}</text>`;
+      })
+      .join('');
+    const fullH = round(h + legendH, 3);
+    const sz = forDownload ? `width="${w}in" height="${fullH}in"` : sizeAttrs;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${fullH}" ${sz}><rect width="${w}" height="${fullH}" fill="#ffffff"/>${items}${legend}</svg>`;
   }
 
   // Flat solid-fill graphic design (default)
@@ -1215,6 +1413,12 @@ export default function PatternRecipesStudio() {
   const [rugIdx, setRugIdx] = useState(0);
   const [paletteId, setPaletteId] = useState('indigo-madder');
   const [customRoles, setCustomRoles] = useState({ ...PALETTES[2].roles });
+  const [savedPalettes, setSavedPalettes] = useState(loadSavedPalettes);
+  const [paletteCount, setPaletteCount] = useState(0);
+  const allPalettes = useMemo(() => [...PALETTES, ...savedPalettes], [savedPalettes]);
+  useEffect(() => {
+    try { localStorage.setItem(SAVED_PALETTES_KEY, JSON.stringify(savedPalettes)); } catch { /* private mode: keep in memory */ }
+  }, [savedPalettes]);
   const [seed, setSeed] = useState('winterthur-1894');
   const [briefInput, setBriefInput] = useState('');
   const [batchCount, setBatchCount] = useState(12);
@@ -1238,6 +1442,8 @@ export default function PatternRecipesStudio() {
   const [filterFav, setFilterFav] = useState(false);
   const [sources, setSources] = useState(INITIAL_SOURCES);
   const [newSrc, setNewSrc] = useState({ title: '', callNumber: '', repository: 'Winterthur Library', transcription: '' });
+
+  const paletteName = allPalettes.find((p) => p.id === paletteId)?.name || (paletteId === 'generated' ? 'Generated' : 'Custom');
 
   const makeSpec = (opts = {}) => {
     const useSeed = opts.seed ?? seed;
@@ -1266,7 +1472,7 @@ export default function PatternRecipesStudio() {
         borderRole: 'dark',
       },
       palette: {
-        name: PALETTES.find((p) => p.id === paletteId)?.name || 'Custom',
+        name: paletteName,
         roles: { ...customRoles },
       },
       chaos: {
@@ -1277,7 +1483,7 @@ export default function PatternRecipesStudio() {
         symmetryBreak,
         colorRuleBreak,
       },
-      constraints: { minFeatureIn: 0.75, maxColors: 6 },
+      constraints: { minFeatureIn: MIN_FEATURE_IN, maxColors: 6 },
       parentId: opts.parentId,
       source: opts.source,
     };
@@ -1286,9 +1492,33 @@ export default function PatternRecipesStudio() {
   const activeRecord = useMemo(() => library.find((r) => r.id === activeId) || null, [library, activeId]);
 
   const currentSpec = useMemo(() => {
-    if (activeRecord) return { ...activeRecord.spec, palette: { ...activeRecord.spec.palette, roles: { ...customRoles } } };
+    if (activeRecord) return { ...activeRecord.spec, palette: { name: paletteName, roles: { ...customRoles } } };
     return makeSpec();
-  }, [activeRecord, seed, blockId, grid, symmetry, setting, borderStyle, rugIdx, customRoles, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, briefInput]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRecord, seed, blockId, grid, symmetry, setting, borderStyle, rugIdx, customRoles, paletteName, catalogSeq, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, briefInput]);
+
+  // Opening a saved pattern loads its colors and settings into the sidebar, so what you see is that pattern
+  // and changing one control starts from it rather than from whatever the sidebar held before.
+  const selectRecord = (rec) => {
+    const sp = rec.spec;
+    setActiveId(rec.id);
+    setTab('studio');
+    setCustomRoles({ ...sp.palette.roles });
+    setPaletteId(allPalettes.find((p) => p.name === sp.palette.name)?.id || 'custom');
+    setSeed(sp.seed);
+    setMode(sp.chaos.mode);
+    setChaoticSub(sp.chaos.chaoticSub);
+    setGridJitter(sp.chaos.gridJitter);
+    setStripVariance(sp.chaos.stripVariance);
+    setSymmetryBreak(sp.chaos.symmetryBreak);
+    setColorRuleBreak(sp.chaos.colorRuleBreak);
+    setSetting(sp.setting.type);
+    setBorderStyle(sp.setting.borderStyle);
+    const ri = RUG_PRESETS.findIndex((r) => r.w === sp.rug.widthIn && r.h === sp.rug.heightIn && r.shape === sp.rug.shape);
+    if (ri >= 0) setRugIdx(ri);
+    setGrid(sp.block.grid);
+    setSymmetry(sp.block.symmetry);
+  };
 
   const currentComputed = useMemo(() => {
     const base = buildSettingShapes(currentSpec);
@@ -1301,27 +1531,50 @@ export default function PatternRecipesStudio() {
 
   const handleSelectPalette = (id) => {
     setPaletteId(id);
-    const found = PALETTES.find((p) => p.id === id);
+    const found = allPalettes.find((p) => p.id === id);
     if (found) setCustomRoles({ ...found.roles });
+  };
+
+  const handleGeneratePalette = () => {
+    const n = paletteCount + 1;
+    setPaletteCount(n);
+    const { roles } = generatePalette(`${seed}:${n}:${Date.now()}`);
+    setPaletteId('generated');
+    setCustomRoles(roles);
+  };
+
+  const handleSavePalette = () => {
+    const name = window.prompt('Name this palette', `My Palette ${savedPalettes.length + 1}`);
+    if (!name || !name.trim()) return;
+    const id = `saved-${Date.now()}`;
+    setSavedPalettes((prev) => [...prev, { id, name: name.trim().slice(0, 40), roles: { ...customRoles } }]);
+    setPaletteId(id);
+  };
+
+  const handleDeletePalette = (id) => {
+    setSavedPalettes((prev) => prev.filter((p) => p.id !== id));
+    if (paletteId === id) setPaletteId('custom');
   };
 
   const handleBriefChange = (val) => {
     setBriefInput(val);
     setActiveId(null);
-    const tokens = val.toLowerCase().split(/\s+/);
+    const tokens = val.toLowerCase().split(/\s+/).map((t) => t.replace(/[^a-z]/g, ''));
     for (const tok of tokens) {
-      const hit = BRIEF_MAP[tok];
+      const hit = BRIEF_MAP[tok] || (tok.endsWith('s') ? BRIEF_MAP[tok.slice(0, -1)] : undefined);
       if (!hit) continue;
       if (hit.setting) setSetting(hit.setting);
       if (hit.blockId) setBlockId(hit.blockId);
       if (hit.symmetry) setSymmetry(hit.symmetry);
       if (hit.mode) setMode(hit.mode);
       if (hit.borderStyle) setBorderStyle(hit.borderStyle);
+      if (hit.gridJitter != null) setGridJitter(hit.gridJitter);
     }
   };
 
   const handleGenerateBatch = (override = {}) => {
-    const count = Math.max(1, Math.min(100, override.count ?? batchCount));
+    const count = Math.max(1, Math.min(100, Math.round(override.count ?? batchCount) || 1));
+    const brief = briefInput.trim();
     const batch = [];
     for (let i = 0; i < count; i++) {
       const catNo = catalogSeq + i;
@@ -1329,7 +1582,7 @@ export default function PatternRecipesStudio() {
       const spec = makeSpec({
         seed: itemSeed,
         catalogNo: catNo,
-        name: override.name ? `${override.name} #${i + 1}` : undefined,
+        name: override.name ? `${override.name} #${i + 1}` : brief && count > 1 ? `${brief} #${i + 1}` : undefined,
         blockId: override.blockId,
         setting: override.setting,
         source: override.source,
@@ -1370,7 +1623,7 @@ export default function PatternRecipesStudio() {
         id: `pat_${parentSpec.seed}_c${catNo}`,
         catalogNo: catNo,
         name: `${parentSpec.name} (Copy ${i + 1})`,
-        seed: `${parentSpec.seed}:c${i + 1}`,
+        seed: `${parentSpec.seed}:c${catNo}`,
         block: nextBlock,
         parentId: parentSpec.id,
       };
@@ -1396,9 +1649,28 @@ export default function PatternRecipesStudio() {
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+
+  const lineageRows = useMemo(() => {
+    const ids = new Set(library.map((r) => r.id));
+    const kids = new Map();
+    const byNo = (x, y) => x.spec.catalogNo - y.spec.catalogNo;
+    for (const r of [...library].sort(byNo)) {
+      const p = r.spec.parentId;
+      if (p && ids.has(p)) kids.set(p, [...(kids.get(p) || []), r]);
+    }
+    const out = [];
+    const walk = (r, depth) => {
+      out.push({ rec: r, depth });
+      for (const k of kids.get(r.id) || []) walk(k, depth + 1);
+    };
+    for (const r of [...library].sort(byNo)) if (!r.spec.parentId || !ids.has(r.spec.parentId)) walk(r, 0);
+    return out;
+  }, [library]);
 
   const filteredLibrary = library.filter((r) => {
     if (filterFav && !r.favorite) return false;
@@ -1486,7 +1758,7 @@ export default function PatternRecipesStudio() {
               </div>
             )}
 
-            {mode !== 'strict' && (
+            {mode === 'improvisational' && (
               <div className="space-y-2 pt-2 border-t border-stone-200">
                 {[
                   { label: 'Grid Drift', val: gridJitter, set: setGridJitter },
@@ -1587,23 +1859,53 @@ export default function PatternRecipesStudio() {
           <div className="space-y-2 pt-3 border-t border-stone-200">
             <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Role-Based Dye Palette</div>
             <div className="space-y-1">
-              {PALETTES.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => handleSelectPalette(p.id)}
-                  className={`w-full px-2 py-1.5 rounded border flex items-center justify-between text-[11px] ${
-                    paletteId === p.id ? 'border-stone-900 bg-white font-medium' : 'border-stone-200 bg-white/70'
-                  }`}
-                >
-                  <span>{p.name}</span>
-                  <span className="flex gap-0.5">
-                    {Object.values(p.roles).map((hex, i) => (
-                      <span key={i} className="w-2.5 h-2.5 rounded-sm border border-black/10" style={{ background: hex }} />
-                    ))}
-                  </span>
-                </button>
+              {allPalettes.map((p) => (
+                <div key={p.id} className="flex items-stretch gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPalette(p.id)}
+                    className={`flex-1 min-w-0 px-2 py-1.5 rounded border flex items-center justify-between text-[11px] ${
+                      paletteId === p.id ? 'border-stone-900 bg-white font-medium' : 'border-stone-200 bg-white/70'
+                    }`}
+                  >
+                    <span className="truncate">{p.name}</span>
+                    <span className="flex gap-0.5 shrink-0">
+                      {Object.values(p.roles).map((hex, i) => (
+                        <span key={i} className="w-2.5 h-2.5 rounded-sm border border-black/10" style={{ background: hex }} />
+                      ))}
+                    </span>
+                  </button>
+                  {p.id.startsWith('saved-') && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeletePalette(p.id)}
+                      className="px-1.5 border border-stone-200 bg-white/70 rounded hover:bg-stone-100 text-stone-500"
+                      title={`Delete “${p.name}”`}
+                      aria-label={`Delete palette ${p.name}`}
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               ))}
+            </div>
+            <div className="flex gap-1">
+              <button
+                type="button"
+                onClick={handleGeneratePalette}
+                className="flex-1 px-2 py-1.5 border border-stone-300 bg-white rounded hover:bg-stone-100 text-[11px] flex items-center justify-center gap-1"
+                title="Make a new palette of muted, dye-like colors for the five roles"
+              >
+                <Sparkles className="w-3 h-3" /> Generate palette
+              </button>
+              <button
+                type="button"
+                onClick={handleSavePalette}
+                className="flex-1 px-2 py-1.5 border border-stone-300 bg-white rounded hover:bg-stone-100 text-[11px] flex items-center justify-center gap-1"
+                title="Save the current colors to your palette list (kept in this browser)"
+              >
+                <Save className="w-3 h-3" /> Save palette
+              </button>
             </div>
             <div className="grid grid-cols-5 gap-1 pt-1">
               {Object.entries(customRoles).map(([role, hex]) => (
@@ -1651,7 +1953,7 @@ export default function PatternRecipesStudio() {
                 min={1}
                 max={100}
                 value={batchCount}
-                onChange={(e) => setBatchCount(Number(e.target.value))}
+                onChange={(e) => setBatchCount(Math.max(1, Math.min(100, Math.round(Number(e.target.value)) || 1)))}
                 className="w-20 border border-stone-300 bg-white rounded px-2 py-1 font-mono text-right"
               />
             </div>
@@ -1678,6 +1980,7 @@ export default function PatternRecipesStudio() {
                       <span className="font-mono text-xs text-stone-500">No. {currentSpec.catalogNo}</span>
                       <h2 className="font-serif text-lg text-stone-900">“{currentSpec.name}”</h2>
                       <span
+                        title={`Pieces narrower than about ${round(MIN_FEATURE_IN * 0.45, 2)}" are hard to tuft. Thinnest piece here: ${currentComputed.constraints.minObservedWidthIn}"`}
                         className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded ${
                           currentComputed.constraints.passed
                             ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
@@ -1685,7 +1988,11 @@ export default function PatternRecipesStudio() {
                         }`}
                       >
                         {currentComputed.constraints.passed ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
-                        {currentComputed.constraints.passed ? 'PASS' : `CHECK (${currentComputed.constraints.tinyCount} fine)`}
+                        {currentComputed.constraints.passed
+                          ? 'PASS'
+                          : currentComputed.constraints.tinyCount > 0
+                          ? `CHECK · ${currentComputed.constraints.tinyCount} piece${currentComputed.constraints.tinyCount === 1 ? '' : 's'} too thin`
+                          : `CHECK · ${currentComputed.constraints.colorCount} colors`}
                       </span>
                     </div>
                     <div className="text-[11px] font-mono text-stone-500 mt-0.5">
@@ -1775,7 +2082,7 @@ export default function PatternRecipesStudio() {
                           type="button"
                           onClick={() =>
                             downloadFile(
-                              `no-${currentSpec.catalogNo}-${exp.label}`,
+                              `no-${currentSpec.catalogNo}-${mirrored ? exp.label.replace('.svg', '-mirrored.svg') : exp.label}`,
                               renderSvgString(currentSpec, currentComputed.shapes, exp.mode, mirrored, true),
                               'image/svg+xml'
                             )
@@ -1810,6 +2117,7 @@ export default function PatternRecipesStudio() {
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="border-b border-stone-200 text-stone-500 text-left">
+                          <th className="py-1 font-medium">#</th>
                           <th className="py-1 font-medium">Role</th>
                           <th className="py-1 font-medium text-right">Sq In</th>
                           <th className="py-1 font-medium text-right">Cut Pile</th>
@@ -1819,6 +2127,7 @@ export default function PatternRecipesStudio() {
                       <tbody>
                         {currentComputed.yarnRows.map((row) => (
                           <tr key={row.role} className="border-b border-stone-100">
+                            <td className="py-1.5 font-mono text-stone-500">{row.number}</td>
                             <td className="py-1.5 flex items-center gap-2">
                               <span className="w-3 h-3 rounded-sm border border-black/15" style={{ background: row.color }} />
                               <span className="capitalize font-medium">{row.role}</span>
@@ -1864,7 +2173,7 @@ export default function PatternRecipesStudio() {
                   filteredLibrary.map((rec) => (
                     <div
                       key={rec.id}
-                      onClick={() => { setActiveId(rec.id); setTab('studio'); }}
+                      onClick={() => selectRecord(rec)}
                       className="cursor-pointer bg-white border border-stone-200 hover:border-stone-500 rounded p-2.5 flex flex-col gap-2"
                     >
                       <div className="h-40 bg-[#F2EFE8] rounded p-2 flex items-center justify-center overflow-hidden [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full"
@@ -1902,11 +2211,12 @@ export default function PatternRecipesStudio() {
               {library.length === 0 ? (
                 <p className="text-xs text-stone-500 font-serif">Generate at least one pattern first to build a lineage tree.</p>
               ) : (
-                library.map((rec) => (
+                lineageRows.map(({ rec, depth }) => (
                   <div
                     key={rec.id}
+                    style={depth ? { marginLeft: `${Math.min(depth, 6) * 2}rem` } : undefined}
                     className={`bg-white border border-stone-200 rounded p-3 flex items-center justify-between gap-3 text-xs ${
-                      rec.spec.parentId ? 'ml-8 border-l-4 border-l-stone-400' : ''
+                      rec.spec.parentId ? 'border-l-4 border-l-stone-400' : ''
                     }`}
                   >
                     <div>
