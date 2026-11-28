@@ -925,6 +925,9 @@ function buildSettingShapes(spec) {
     }
   }
 
+  // Everything pushed so far is border; free-form layouts keep these pieces and replace only the field
+  for (const s of shapes) s.border = true;
+
   const block = spec.block;
   const cols = Math.max(1, Math.round(iw / blockSizeIn));
   const rows = Math.max(1, Math.round(ih / blockSizeIn));
@@ -1007,14 +1010,11 @@ function layoutReplaced(chaos) {
 }
 
 // Pure-JS Voronoi via convex half-plane bisector clipping (zero external geometry deps)
-function buildVoronoiCrazyQuilt(rng, W, H, roles, count = 22) {
-  const sites = Array.from({ length: count }, () => [rng.float(1, W - 1), rng.float(1, H - 1)]);
+function voronoiCells(sites, W, H) {
   const box = closeRing([[0, 0], [W, 0], [W, H], [0, H]]);
-  const shapes = [];
-  for (let i = 0; i < count; i++) {
+  return sites.map(([sx, sy], i) => {
     let cell = box;
-    const [sx, sy] = sites[i];
-    for (let j = 0; j < count; j++) {
+    for (let j = 0; j < sites.length; j++) {
       if (i === j) continue;
       const [ox, oy] = sites[j];
       const mx = (sx + ox) / 2;
@@ -1025,16 +1025,37 @@ function buildVoronoiCrazyQuilt(rng, W, H, roles, count = 22) {
       cell = clipPolygonHalfPlane(cell, mx, my, mx - dy, my + dx);
       if (cell.length < 4) break;
     }
+    return cell;
+  });
+}
+
+// evenness 0 = sites where they fall (jagged shards), 100 = relaxed toward even, similar-sized patches
+function buildVoronoiCrazyQuilt(rng, W, H, roles, count = 22, evenness = 0) {
+  let sites = Array.from({ length: count }, () => [rng.float(1, W - 1), rng.float(1, H - 1)]);
+  const pull = Math.max(0, Math.min(100, evenness)) / 100;
+  if (pull > 0) {
+    for (let it = 0; it < 4; it++) {
+      const cells = voronoiCells(sites, W, H);
+      sites = sites.map((site, i) => {
+        const cell = cells[i];
+        if (cell.length < 4) return site;
+        const [cx, cy] = ringCentroid(cell);
+        return [site[0] + (cx - site[0]) * pull, site[1] + (cy - site[1]) * pull];
+      });
+    }
+  }
+  const shapes = [];
+  voronoiCells(sites, W, H).forEach((cell, i) => {
     if (cell.length >= 4 && ringArea(cell) > 0.25) {
       shapes.push({ id: `vor_${i}`, role: rng.pick(roles), rings: [cell] });
     }
-  }
+  });
   return shapes;
 }
 
-function buildSamplerShapes(rng, W, H, roles) {
+function buildSamplerShapes(rng, W, H, roles, target = 11) {
   const rects = [{ x: 0, y: 0, w: W, h: H }];
-  while (rects.length < 11) {
+  while (rects.length < target) {
     rects.sort((a, b) => b.w * b.h - a.w * a.h);
     const cur = rects.shift();
     const splitV = cur.w > cur.h * 1.15 ? true : cur.h > cur.w * 1.15 ? false : rng.chance(0.5);
@@ -1100,10 +1121,12 @@ function buildSamplerShapes(rng, W, H, roles) {
   return shapes;
 }
 
-function buildFractureShapes(rng, W, H, roles) {
+function buildFractureShapes(rng, W, H, roles, target = 22) {
   let planes = [{ id: 'f0', role: roles[0], rings: [closeRing([[0, 0], [W, 0], [W, H], [0, H]])] }];
   let seq = 0;
-  for (let i = 0; i < 6; i++) {
+  // n straight cuts across the rug make up to 1 + n + n(n-1)/2 pieces; pick n for about `target` pieces
+  const cuts = Math.max(2, Math.min(16, Math.round((-1 + Math.sqrt(8 * target - 7)) / 2)));
+  for (let i = 0; i < cuts; i++) {
     const angle = (rng.float(20, 160) * Math.PI) / 180;
     const cx = rng.float(0.15, 0.85) * W;
     const cy = rng.float(0.15, 0.85) * H;
@@ -1186,10 +1209,22 @@ function applyChaos(baseShapes, spec) {
   const rng = createRng(`${spec.seed}:chaos`);
   const roles = Object.keys(palette.roles);
   let shapes = baseShapes;
+  const replaced = layoutReplaced(chaos);
+  const bIn = spec.setting.borderStyle === 'none' ? 0 : spec.setting.borderIn;
+  // A free-form field fills the area inside the border. Rectangular rugs: build it in the inner
+  // rectangle. Round/oval: build full size; clipShapesToRug trims it to the inner outline.
+  const inset = replaced && isRectRug(rug.shape) ? bIn : 0;
+  const fw = Math.max(2, rug.widthIn - 2 * inset);
+  const fh = Math.max(2, rug.heightIn - 2 * inset);
+  const field = (built) =>
+    inset > 0
+      ? built.map((s) => ({ ...s, rings: s.rings.map((ring) => ring.map(([x, y]) => [x + inset, y + inset])) }))
+      : built;
+  const pieces = chaos.pieces ?? 22;
 
   if (chaos.mode === 'improvisational') {
-    if (chaos.stripVariance > 60) shapes = buildIrregularStrips(rng, rug.widthIn, rug.heightIn, roles, chaos.stripVariance / 100);
-    else if (chaos.symmetryBreak > 65) shapes = buildHousetop(rng, rug.widthIn, rug.heightIn, roles);
+    if (chaos.stripVariance > 60) shapes = field(buildIrregularStrips(rng, fw, fh, roles, chaos.stripVariance / 100));
+    else if (chaos.symmetryBreak > 65) shapes = field(buildHousetop(rng, fw, fh, roles));
 
     if (chaos.gridJitter > 0) {
       const ang = (rng.float(-1, 1) * (chaos.gridJitter / 100) * 6 * Math.PI) / 180;
@@ -1207,12 +1242,13 @@ function applyChaos(baseShapes, spec) {
       shapes = shapes.map((s) => (rng.chance(prob) ? { ...s, role: rng.pick(roles) } : s));
     }
   } else if (chaos.mode === 'chaotic') {
-    if (chaos.chaoticSub === 'crazy') shapes = buildVoronoiCrazyQuilt(rng, rug.widthIn, rug.heightIn, roles, 22);
-    else if (chaos.chaoticSub === 'sampler') shapes = buildSamplerShapes(rng, rug.widthIn, rug.heightIn, roles);
-    else shapes = buildFractureShapes(rng, rug.widthIn, rug.heightIn, roles);
+    if (chaos.chaoticSub === 'crazy') shapes = field(buildVoronoiCrazyQuilt(rng, fw, fh, roles, pieces, chaos.evenness ?? 0));
+    else if (chaos.chaoticSub === 'sampler') shapes = field(buildSamplerShapes(rng, fw, fh, roles, Math.max(2, Math.round(pieces / 2))));
+    else shapes = field(buildFractureShapes(rng, fw, fh, roles, pieces));
   }
 
-  const bIn = layoutReplaced(chaos) || spec.setting.borderStyle === 'none' ? 0 : spec.setting.borderIn;
+  // The border is drawn first so the field sits on top of it (round/oval plain borders are one piece underneath)
+  if (replaced) shapes = [...baseShapes.filter((s) => s.border), ...shapes];
   return clipShapesToRug(shapes, rug.widthIn, rug.heightIn, rug.shape, bIn);
 }
 
@@ -1259,12 +1295,13 @@ function buildRecipe(spec, shapes) {
   const roles = Array.from(new Set(shapes.map((s) => s.role)));
   const settingPhrase = SETTING_PHRASES[spec.setting.type] || 'set in regular rows';
   const replaced = layoutReplaced(spec.chaos);
-  const bIn = replaced || spec.setting.borderStyle === 'none' ? 0 : spec.setting.borderIn;
+  const bIn = spec.setting.borderStyle === 'none' ? 0 : spec.setting.borderIn;
   const symPhrase = SYMMETRY_PHRASES[spec.block.symmetry] || `with ${spec.block.symmetry} symmetry`;
   const borderPhrase = (BORDER_PHRASES[spec.setting.borderStyle] || BORDER_PHRASES.plain)(spec.setting.borderRole);
+  const fieldPieces = shapes.filter((s) => !s.border).length;
   const freeform =
     spec.chaos.mode === 'chaotic'
-      ? `${spec.chaos.chaoticSub} fashion`
+      ? `${spec.chaos.chaoticSub === 'crazy' ? 'crazy-quilt' : spec.chaos.chaoticSub} fashion, ${fieldPieces} pieces`
       : spec.chaos.stripVariance > 60
       ? 'irregular strips'
       : 'housetop fashion';
@@ -1272,9 +1309,10 @@ function buildRecipe(spec, shapes) {
     spec.chaos.mode === 'improvisational'
       ? ' Pieced freely by eye in the improvisational spirit, allowing strips and seams to wander.'
       : '';
+  const borderText = bIn > 0 ? ` The border is ${bIn} inches wide, ${borderPhrase}.` : '';
   const layoutText = replaced
-    ? ` Composed without a regular block grid (${freeform}).`
-    : ` The block is ${spec.block.grid * spec.block.grid} squares (${spec.block.grid} by ${spec.block.grid}), ${symPhrase}. Set ${settingPhrase}.${bIn > 0 ? ` The border is ${bIn} inches wide, ${borderPhrase}.` : ''}`;
+    ? ` Composed without a regular block grid (${freeform}).${borderText}`
+    : ` The block is ${spec.block.grid * spec.block.grid} squares (${spec.block.grid} by ${spec.block.grid}), ${symPhrase}. Set ${settingPhrase}.${borderText}`;
 
   const periodText = `No. ${spec.catalogNo} — "${spec.name}." Tufted of ${roles.length} colors (${roles.join(', ')}). It is well to keep the ${roles[roles.length - 1] || 'light'} the same throughout.${layoutText}${replaced ? '' : modeNote} Any odds and ends may be used for the light if care is taken to keep them near the same shade. Rug ${spec.rug.widthIn} × ${spec.rug.heightIn} inches (${spec.rug.shape}).`;
 
@@ -1428,6 +1466,8 @@ export default function PatternRecipesStudio() {
   const [stripVariance, setStripVariance] = useState(45);
   const [symmetryBreak, setSymmetryBreak] = useState(20);
   const [colorRuleBreak, setColorRuleBreak] = useState(20);
+  const [pieces, setPieces] = useState(22);
+  const [evenness, setEvenness] = useState(0);
 
   // Preview toggles
   const [viewMode, setViewMode] = useState('flat');
@@ -1482,6 +1522,8 @@ export default function PatternRecipesStudio() {
         stripVariance,
         symmetryBreak,
         colorRuleBreak,
+        pieces,
+        evenness,
       },
       constraints: { minFeatureIn: MIN_FEATURE_IN, maxColors: 6 },
       parentId: opts.parentId,
@@ -1495,7 +1537,9 @@ export default function PatternRecipesStudio() {
     if (activeRecord) return { ...activeRecord.spec, palette: { name: paletteName, roles: { ...customRoles } } };
     return makeSpec();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeRecord, seed, blockId, grid, symmetry, setting, borderStyle, rugIdx, customRoles, paletteName, catalogSeq, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, briefInput]);
+  }, [activeRecord, seed, blockId, grid, symmetry, setting, borderStyle, rugIdx, customRoles, paletteName, catalogSeq, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, pieces, evenness, briefInput]);
+
+  const fieldReplaced = layoutReplaced(currentSpec.chaos);
 
   // Opening a saved pattern loads its colors and settings into the sidebar, so what you see is that pattern
   // and changing one control starts from it rather than from whatever the sidebar held before.
@@ -1512,6 +1556,8 @@ export default function PatternRecipesStudio() {
     setStripVariance(sp.chaos.stripVariance);
     setSymmetryBreak(sp.chaos.symmetryBreak);
     setColorRuleBreak(sp.chaos.colorRuleBreak);
+    setPieces(sp.chaos.pieces ?? 22);
+    setEvenness(sp.chaos.evenness ?? 0);
     setSetting(sp.setting.type);
     setBorderStyle(sp.setting.borderStyle);
     const ri = RUG_PRESETS.findIndex((r) => r.w === sp.rug.widthIn && r.h === sp.rug.heightIn && r.shape === sp.rug.shape);
@@ -1758,6 +1804,33 @@ export default function PatternRecipesStudio() {
               </div>
             )}
 
+            {mode === 'chaotic' && (
+              <div className="space-y-2 pt-2 border-t border-stone-200">
+                {[
+                  { label: chaoticSub === 'sampler' ? 'Pieces (blocks ×2)' : 'Pieces', val: pieces, set: setPieces, min: 6, max: 60 },
+                  ...(chaoticSub === 'crazy'
+                    ? [{ label: 'Evenness (jagged ↔ even)', val: evenness, set: setEvenness, min: 0, max: 100 }]
+                    : []),
+                ].map((s) => (
+                  <div key={s.label} className="space-y-0.5">
+                    <div className="flex justify-between text-[11px] text-stone-600">
+                      <span>{s.label}</span>
+                      <span className="font-mono">{s.val}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={s.min}
+                      max={s.max}
+                      value={s.val}
+                      onChange={(e) => { s.set(Number(e.target.value)); setActiveId(null); }}
+                      className="w-full accent-stone-900"
+                      aria-label={s.label}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
             {mode === 'improvisational' && (
               <div className="space-y-2 pt-2 border-t border-stone-200">
                 {[
@@ -1788,7 +1861,13 @@ export default function PatternRecipesStudio() {
           {/* Block & Setting */}
           <div className="space-y-2 pt-3 border-t border-stone-200">
             <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Block & Setting</div>
+            {fieldReplaced && (
+              <p className="text-[11px] text-stone-500 leading-snug">
+                {mode === 'chaotic' ? 'This style' : 'Strips/housetop'} makes its own pieces, so block and layout don't apply. Border, rug size and palette still do.
+              </p>
+            )}
             <select
+              disabled={fieldReplaced}
               value={blockId}
               onChange={(e) => { setBlockId(e.target.value); setActiveId(null); }}
               className="w-full border border-stone-300 bg-white rounded px-2 py-1.5"
@@ -1801,6 +1880,7 @@ export default function PatternRecipesStudio() {
             {blockId === 'procedural' && (
               <div className="grid grid-cols-2 gap-1.5">
                 <select
+                  disabled={fieldReplaced}
                   value={grid}
                   onChange={(e) => { setGrid(Number(e.target.value)); setActiveId(null); }}
                   className="border border-stone-300 bg-white rounded px-2 py-1"
@@ -1808,6 +1888,7 @@ export default function PatternRecipesStudio() {
                   {[2, 3, 4, 5, 6].map((g) => <option key={g} value={g}>{g}×{g} Grid</option>)}
                 </select>
                 <select
+                  disabled={fieldReplaced}
                   value={symmetry}
                   onChange={(e) => { setSymmetry(e.target.value); setActiveId(null); }}
                   className="border border-stone-300 bg-white rounded px-2 py-1"
@@ -1821,6 +1902,7 @@ export default function PatternRecipesStudio() {
 
             <div className="grid grid-cols-2 gap-1.5">
               <select
+                disabled={fieldReplaced}
                 value={setting}
                 onChange={(e) => { setSetting(e.target.value); setActiveId(null); }}
                 className="border border-stone-300 bg-white rounded px-2 py-1"
