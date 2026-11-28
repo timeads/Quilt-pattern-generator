@@ -1,0 +1,30 @@
+/* Touch screens: bigger tap targets, and 16px form text so iOS doesn't zoom in when a field is tapped */
+@media (pointer: coarse) {
+  button,
+  select,
+  input[type='text'],
+  input[type='number'] {
+    min-height: 40px;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  input[type='range'] {
+    height: 32px;
+  }
+
+  input[type='color'] {
+    min-height: 36px;
+  }
+}
+
+/* Stop the page itself from bouncing or zooming on double-tap; panels scroll on their own */
+html,
+body {
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}

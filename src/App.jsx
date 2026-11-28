@@ -1441,6 +1441,8 @@ const INITIAL_SOURCES = [
 
 export default function PatternRecipesStudio() {
   const [tab, setTab] = useState('studio');
+  // Phones: the settings sidebar becomes a slide-up panel
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [mode, setMode] = useState('strict');
   const [chaoticSub, setChaoticSub] = useState('crazy');
   const [blockId, setBlockId] = useState('shoofly');
@@ -1540,6 +1542,13 @@ export default function PatternRecipesStudio() {
   }, [activeRecord, seed, blockId, grid, symmetry, setting, borderStyle, rugIdx, customRoles, paletteName, catalogSeq, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, pieces, evenness, briefInput]);
 
   const fieldReplaced = layoutReplaced(currentSpec.chaos);
+
+  useEffect(() => {
+    if (!settingsOpen) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setSettingsOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [settingsOpen]);
 
   // Opening a saved pattern loads its colors and settings into the sidebar, so what you see is that pattern
   // and changing one control starts from it rather than from whatever the sidebar held before.
@@ -1646,6 +1655,10 @@ export default function PatternRecipesStudio() {
       });
     }
     setLibrary((prev) => [...batch.reverse(), ...prev]);
+    if (settingsOpen) {
+      setSettingsOpen(false);
+      setTab('gallery');
+    }
     setCatalogSeq((n) => n + count);
     if (batch.length > 0) setActiveId(batch[batch.length - 1].id);
   };
@@ -1725,16 +1738,25 @@ export default function PatternRecipesStudio() {
   });
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#F5F2EB] text-stone-900 font-sans">
+    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-[#F5F2EB] text-stone-900 font-sans">
       {/* Top Reading-Room Navigation */}
       <header className="h-12 shrink-0 px-4 border-b border-stone-300 bg-[#FAF8F4] flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <span className="font-serif text-lg tracking-tight font-medium">Pattern Recipes</span>
-          <span className="text-[10px] font-mono uppercase tracking-widest px-2 py-0.5 border border-stone-300 text-stone-500 rounded">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="font-serif text-lg tracking-tight font-medium whitespace-nowrap">Pattern Recipes</span>
+          <span className="hidden sm:inline text-[10px] font-mono uppercase tracking-widest px-2 py-0.5 border border-stone-300 text-stone-500 rounded">
             Winterthur Studio
           </span>
         </div>
-        <nav className="flex items-center gap-1.5 text-xs">
+        {/* Phones: settings button in the header; tabs move to the bottom bar */}
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          className="md:hidden px-3 py-1.5 rounded border border-stone-900 bg-stone-900 text-white text-xs flex items-center gap-1.5"
+        >
+          <Sliders className="w-3.5 h-3.5" />
+          <span>Settings</span>
+        </button>
+        <nav className="hidden md:flex items-center gap-1.5 text-xs">
           {[
             { id: 'studio', label: 'Studio', icon: Sliders },
             { id: 'gallery', label: `Gallery (${library.length})`, icon: Grid },
@@ -1760,8 +1782,42 @@ export default function PatternRecipesStudio() {
 
       {/* Main Workspace */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Left Control Sidebar */}
-        <aside className="w-72 shrink-0 border-r border-stone-300 bg-[#FAF8F4] p-4 overflow-y-auto space-y-4 text-xs">
+        {/* Phones: dim the page behind the settings panel */}
+        {settingsOpen && (
+          <div
+            className="md:hidden fixed inset-0 z-40 bg-black/40"
+            onClick={() => setSettingsOpen(false)}
+            aria-hidden="true"
+          />
+        )}
+        {/* Left Control Sidebar (desktop) / slide-up settings panel (phones) */}
+        <aside
+          className={`${settingsOpen ? 'flex' : 'hidden'} md:flex flex-col fixed md:static inset-x-0 bottom-0 z-50 max-h-[85dvh] md:max-h-none rounded-t-2xl md:rounded-none shadow-2xl md:shadow-none w-full md:w-72 shrink-0 border-t md:border-t-0 md:border-r border-stone-300 bg-[#FAF8F4] text-xs`}
+          role={settingsOpen ? 'dialog' : undefined}
+          aria-modal={settingsOpen ? 'true' : undefined}
+          aria-label="Pattern settings"
+        >
+          {/* Phones: live preview + Done, so changes show while the panel is open */}
+          <div className="md:hidden shrink-0 flex items-center gap-3 px-4 pt-2 pb-2 border-b border-stone-200">
+            <div
+              className="h-16 w-16 shrink-0 bg-[#F2EFE8] rounded flex items-center justify-center overflow-hidden [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full"
+              dangerouslySetInnerHTML={{ __html: currentComputed.previewSvg }}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="font-serif text-sm truncate">“{currentSpec.name}”</div>
+              <div className="font-mono text-[11px] text-stone-500">
+                {currentComputed.constraints.passed ? 'PASS' : 'CHECK'} · {currentComputed.shapes.length} shapes
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(false)}
+              className="px-4 py-2 rounded bg-stone-900 text-white text-sm font-medium"
+            >
+              Done
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-4 space-y-4">
           {/* Mode Dial */}
           <div className="space-y-1.5">
             <div className="flex justify-between text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
@@ -2048,17 +2104,18 @@ export default function PatternRecipesStudio() {
               <span>Generate {batchCount} Patterns</span>
             </button>
           </div>
+          </div>
         </aside>
 
         {/* Right Content Area */}
         <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
           {tab === 'studio' && (
-            <div className="flex-1 min-h-0 overflow-y-auto p-5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 md:p-5">
               <div className="max-w-5xl mx-auto space-y-4">
                 {/* Header bar */}
                 <div className="bg-white border border-stone-200 rounded p-3.5 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="font-mono text-xs text-stone-500">No. {currentSpec.catalogNo}</span>
                       <h2 className="font-serif text-lg text-stone-900">“{currentSpec.name}”</h2>
                       <span
@@ -2081,7 +2138,7 @@ export default function PatternRecipesStudio() {
                       seed: {currentSpec.seed} · {currentSpec.rug.widthIn}"×{currentSpec.rug.heightIn}" ({currentSpec.rug.shape}) · {currentSpec.chaos.mode}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <button
                       type="button"
                       onClick={() => setMirrored((m) => !m)}
@@ -2107,9 +2164,9 @@ export default function PatternRecipesStudio() {
 
                 {/* Viewport-constrained Stage */}
                 {!instructionsOnly && (
-                  <div className="bg-white border border-stone-200 rounded p-4 space-y-3">
+                  <div className="bg-white border border-stone-200 rounded p-3 md:p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex border border-stone-300 rounded overflow-hidden">
+                      <div className="grid grid-cols-2 sm:flex w-full sm:w-auto border border-stone-300 rounded overflow-hidden">
                         {[
                           { id: 'flat', label: 'Flat Design' },
                           { id: 'pounce', label: 'Pounce Dots' },
@@ -2134,7 +2191,7 @@ export default function PatternRecipesStudio() {
                     </div>
 
                     {/* Constrained SVG box — fits cleanly inside Chrome viewport */}
-                    <div className="w-full h-[54vh] min-h-[300px] max-h-[560px] bg-[#F2EFE8] rounded flex items-center justify-center p-4 overflow-hidden">
+                    <div className="w-full h-[54vh] min-h-[300px] max-h-[560px] bg-[#F2EFE8] rounded flex items-center justify-center p-2 md:p-4 overflow-hidden">
                       <div
                         className="w-full h-full flex items-center justify-center [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full [&>svg]:shadow-sm"
                         dangerouslySetInnerHTML={{ __html: currentComputed.previewSvg }}
@@ -2229,7 +2286,7 @@ export default function PatternRecipesStudio() {
 
           {tab === 'gallery' && (
             <div className="flex-1 min-h-0 flex flex-col">
-              <div className="px-4 py-2.5 border-b border-stone-300 bg-[#FAF8F4] flex items-center gap-3 text-xs">
+              <div className="px-3 md:px-4 py-2.5 border-b border-stone-300 bg-[#FAF8F4] flex flex-wrap items-center gap-3 text-xs">
                 <select
                   value={filterMode}
                   onChange={(e) => setFilterMode(e.target.value)}
@@ -2246,10 +2303,11 @@ export default function PatternRecipesStudio() {
                 </label>
                 <span className="ml-auto font-mono text-stone-500">{filteredLibrary.length} patterns</span>
               </div>
-              <div className="flex-1 overflow-y-auto p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 content-start">
+              <div className="flex-1 overflow-y-auto p-3 md:p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 md:gap-4 content-start">
                 {filteredLibrary.length === 0 ? (
                   <div className="col-span-full text-center py-16 text-stone-500 font-serif">
-                    Click “Generate Patterns” on the left to populate the studio gallery.
+                    <span className="hidden md:inline">Click “Generate Patterns” on the left to populate the studio gallery.</span>
+                    <span className="md:hidden">Open Settings and tap “Generate Patterns” to fill the gallery.</span>
                   </div>
                 ) : (
                   filteredLibrary.map((rec) => (
@@ -2258,7 +2316,7 @@ export default function PatternRecipesStudio() {
                       onClick={() => selectRecord(rec)}
                       className="cursor-pointer bg-white border border-stone-200 hover:border-stone-500 rounded p-2.5 flex flex-col gap-2"
                     >
-                      <div className="h-40 bg-[#F2EFE8] rounded p-2 flex items-center justify-center overflow-hidden [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full"
+                      <div className="h-32 md:h-40 bg-[#F2EFE8] rounded p-2 flex items-center justify-center overflow-hidden [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full"
                         dangerouslySetInnerHTML={{ __html: rec.thumbSvg }}
                       />
                       <div className="flex items-center justify-between text-[11px]">
@@ -2283,7 +2341,7 @@ export default function PatternRecipesStudio() {
           )}
 
           {tab === 'lineage' && (
-            <div className="flex-1 overflow-y-auto p-5 max-w-4xl space-y-3">
+            <div className="flex-1 overflow-y-auto p-3 md:p-5 max-w-4xl space-y-3">
               <div>
                 <h2 className="font-serif text-lg">Exchange Lineage & Copy Drift</h2>
                 <p className="text-xs text-stone-500">
@@ -2296,8 +2354,8 @@ export default function PatternRecipesStudio() {
                 lineageRows.map(({ rec, depth }) => (
                   <div
                     key={rec.id}
-                    style={depth ? { marginLeft: `${Math.min(depth, 6) * 2}rem` } : undefined}
-                    className={`bg-white border border-stone-200 rounded p-3 flex items-center justify-between gap-3 text-xs ${
+                    style={depth ? { marginLeft: `${Math.min(depth, 6) * 0.75}rem` } : undefined}
+                    className={`bg-white border border-stone-200 rounded p-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
                       rec.spec.parentId ? 'border-l-4 border-l-stone-400' : ''
                     }`}
                   >
@@ -2346,7 +2404,7 @@ export default function PatternRecipesStudio() {
           )}
 
           {tab === 'sources' && (
-            <div className="flex-1 overflow-y-auto p-5 max-w-4xl space-y-5">
+            <div className="flex-1 overflow-y-auto p-3 md:p-5 max-w-4xl space-y-5">
               <div>
                 <h2 className="font-serif text-lg">Archival Sources & Fellowship Bibliography</h2>
                 <p className="text-xs text-stone-500">Add Winterthur Library clippings or objects and generate cited patterns directly from them.</p>
@@ -2360,7 +2418,7 @@ export default function PatternRecipesStudio() {
                 }}
                 className="bg-white border border-stone-200 rounded p-4 space-y-2.5 text-xs"
               >
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
                     required
                     placeholder="Source title"
@@ -2425,6 +2483,36 @@ export default function PatternRecipesStudio() {
           )}
         </main>
       </div>
+
+      {/* Phones: bottom tab bar */}
+      <nav className="md:hidden shrink-0 grid grid-cols-4 border-t border-stone-300 bg-[#FAF8F4] pb-[env(safe-area-inset-bottom)]">
+        {[
+          { id: 'studio', label: 'Studio', icon: Sliders },
+          { id: 'gallery', label: 'Gallery', count: library.length, icon: Grid },
+          { id: 'lineage', label: 'Lineage', icon: GitBranch },
+          { id: 'sources', label: 'Sources', count: sources.length, icon: BookOpen },
+        ].map(({ id, label, count, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            aria-current={tab === id ? 'page' : undefined}
+            className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] ${
+              tab === id ? 'text-stone-900 font-semibold' : 'text-stone-500'
+            }`}
+          >
+            <span className="relative">
+              <Icon className="w-5 h-5" />
+              {count > 0 && (
+                <span className="absolute -top-1.5 -right-3 min-w-[1.1rem] px-1 rounded-full bg-stone-900 text-white text-[9px] leading-4 text-center">
+                  {count}
+                </span>
+              )}
+            </span>
+            <span>{label}</span>
+          </button>
+        ))}
+      </nav>
     </div>
   );
 }
