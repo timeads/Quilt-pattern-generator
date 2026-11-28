@@ -1,0 +1,613 @@
+// Paper Cuts generator: import photos of cuts → collection → new shapes → designs.
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Camera, Check, Download, Heart, ImagePlus, Plus, Scissors, Shapes, Sparkles, Trash2, WandSparkles } from 'lucide-react';
+import { loadPhoto, detectPieces, pickPiece } from './detect.js';
+import { normalize } from './geometry.js';
+import { newShapes, composeDesigns, designSvg, cutSvg } from './compose.js';
+import { useSyncedCollection } from '../useSyncedCollection.js';
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+function downloadText(filename, text, type = 'image/svg+xml') {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+const btn = 'px-3 py-2 rounded border text-xs flex items-center justify-center gap-1.5';
+const btnDark = `${btn} bg-stone-900 text-white border-stone-900 disabled:opacity-50`;
+const btnLight = `${btn} bg-white text-stone-800 border-stone-300 hover:bg-stone-100 disabled:opacity-50`;
+const seg = (on) => `px-3 py-1.5 text-xs ${on ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`;
+
+export default function CutsApp({ session, palettes }) {
+  const [view, setView] = useState('collection');
+  const lib = useSyncedCollection({ storageKey: 'prs.cuts.v1', table: 'cut_library', session });
+  const cuts = useMemo(() => lib.items.filter((r) => r.spec.type === 'cut'), [lib.items]);
+  const saved = useMemo(() => lib.items.filter((r) => r.spec.type === 'design'), [lib.items]);
+  const [undo, setUndo] = useState(null);
+  const [designs, setDesigns] = useState([]); // latest generated, not saved yet
+
+  useEffect(() => {
+    if (!undo) return undefined;
+    const t = setTimeout(() => setUndo(null), 7000);
+    return () => clearTimeout(t);
+  }, [undo]);
+
+  const trash = (ids, label) => {
+    const removed = lib.remove(ids);
+    if (removed.length) setUndo({ removed, label });
+  };
+
+  const tabs = [
+    { id: 'import', label: 'Import', icon: Camera },
+    { id: 'collection', label: `Cuts ${cuts.length}`, icon: Scissors },
+    { id: 'generate', label: 'Generate', icon: Sparkles },
+    { id: 'saved', label: `Saved ${saved.length}`, icon: Heart },
+  ];
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      <div className="shrink-0 border-b border-stone-300 bg-[#FAF8F4] px-3 md:px-5 py-2 grid grid-cols-4 gap-1.5 md:flex md:items-center md:gap-2">
+        {tabs.map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setView(id)}
+            className={`min-w-0 px-1.5 md:px-3 py-1.5 rounded border text-xs flex items-center justify-center gap-1.5 whitespace-nowrap ${
+              view === id ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-700 border-stone-300'
+            }`}
+          >
+            <Icon className="hidden sm:block w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{label}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto p-3 md:p-5">
+        {view === 'import' && (
+          <ImportView
+            existing={cuts.length}
+            onAdd={(specs) => {
+              lib.add(specs);
+              setView('collection');
+            }}
+          />
+        )}
+        {view === 'collection' && (
+          <CollectionView cuts={cuts} onTrash={(ids) => trash(ids, ids.length > 1 ? `${ids.length} cuts deleted` : 'Cut deleted')} onAdd={lib.add} onImport={() => setView('import')} />
+        )}
+        {view === 'generate' && (
+          <GenerateView
+            cuts={cuts}
+            palettes={palettes}
+            designs={designs}
+            setDesigns={setDesigns}
+            savedIds={new Set(saved.map((s) => s.id))}
+            onSave={(ds) => lib.add(ds)}
+            onImport={() => setView('import')}
+          />
+        )}
+        {view === 'saved' && <SavedView saved={saved} onTrash={(id) => trash([id], 'Design deleted')} />}
+      </div>
+
+      {undo && (
+        <div
+          role="status"
+          className="fixed z-50 left-1/2 -translate-x-1/2 bottom-[calc(1.5rem+env(safe-area-inset-bottom))] bg-stone-900 text-white text-sm rounded-lg shadow-lg pl-4 pr-1 py-1 flex items-center gap-3"
+        >
+          <span>{undo.label}</span>
+          <button
+            type="button"
+            onClick={() => { lib.restore(undo.removed); setUndo(null); }}
+            className="px-3 py-1.5 rounded font-semibold text-amber-300 hover:bg-white/10"
+          >
+            Undo
+          </button>
+        </div>
+      )}
+      {!lib.storageOk && (
+        <div className="shrink-0 bg-amber-50 border-t border-amber-200 text-amber-900 text-xs px-4 py-2">
+          This browser isn't letting cuts save (private browsing or storage full).
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------
+function ImportView({ existing, onAdd }) {
+  const [queue, setQueue] = useState([]); // files waiting
+  const [photo, setPhoto] = useState(null);
+  const [pieces, setPieces] = useState([]);
+  const [sens, setSens] = useState(50);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [tapMode, setTapMode] = useState(false);
+  const [added, setAdded] = useState(0);
+  const fileRef = useRef(null);
+  const svgRef = useRef(null);
+
+  const openFile = async (file) => {
+    setError('');
+    setBusy('Reading photo…');
+    try {
+      const ph = await loadPhoto(file);
+      setPhoto(ph);
+      setBusy('Finding pieces…');
+      await new Promise((r) => setTimeout(r, 30));
+      setPieces(detectPieces(ph, sens));
+    } catch (e) {
+      setError(e?.message || String(e));
+      setPhoto(null);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const onFiles = (files) => {
+    const list = Array.from(files || []).filter((f) => f.type.startsWith('image/'));
+    if (!list.length) return;
+    setQueue(list.slice(1));
+    openFile(list[0]);
+  };
+
+  // Re-detect when sensitivity changes (debounced)
+  useEffect(() => {
+    if (!photo) return undefined;
+    const t = setTimeout(() => {
+      setBusy('Finding pieces…');
+      setTimeout(() => {
+        setPieces(detectPieces(photo, sens));
+        setBusy('');
+      }, 20);
+    }, 350);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sens]);
+
+  const selected = pieces.filter((p) => p.selected);
+
+  const toPoint = (e) => {
+    const svg = svgRef.current;
+    const pt = svg.createSVGPoint();
+    pt.x = e.clientX;
+    pt.y = e.clientY;
+    return pt.matrixTransform(svg.getScreenCTM().inverse());
+  };
+
+  const onImageTap = (e) => {
+    if (!tapMode || !photo) return;
+    const { x, y } = toPoint(e);
+    const pc = pickPiece(photo, x, y, sens, pieces.length ? Math.max(...pieces.map((p) => p.id)) + 1 : 0);
+    if (pc) setPieces((ps) => [...ps, pc]);
+    else setError("Couldn't pick a piece there. Try tapping the middle of a piece, or raise the sensitivity.");
+  };
+
+  const addToCollection = () => {
+    const base = existing + added;
+    const specs = selected.map((p, i) => ({
+      id: `cut_${uid()}`,
+      type: 'cut',
+      name: `Cut ${base + i + 1}`,
+      color: p.color,
+      pts: normalize(p.outline),
+      source: 'photo',
+    }));
+    onAdd(specs);
+    setAdded((n) => n + specs.length);
+    if (queue.length) {
+      const [next, ...rest] = queue;
+      setQueue(rest);
+      openFile(next);
+    } else {
+      setPhoto(null);
+      setPieces([]);
+    }
+  };
+
+  if (!photo) {
+    return (
+      <div className="max-w-2xl mx-auto space-y-4">
+        <div className="bg-white border border-stone-200 rounded p-5 space-y-3">
+          <h2 className="font-serif text-lg">Import paper cuts</h2>
+          <p className="text-sm text-stone-600">
+            Photograph your cuts laid flat on a plain surface (your cutting mat is fine), with a little space between pieces. Each
+            piece becomes its own shape in your collection, traced in its paper colour.
+          </p>
+          <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { onFiles(e.target.files); e.target.value = ''; }} />
+          <button type="button" onClick={() => fileRef.current?.click()} className={`${btnDark} w-full py-3 text-sm`}>
+            <ImagePlus className="w-4 h-4" /> Take or choose photos
+          </button>
+          {busy && <p className="text-xs text-stone-500">{busy}</p>}
+          {error && <p className="text-xs text-red-700">{error}</p>}
+          <ul className="text-xs text-stone-500 list-disc pl-4 space-y-1">
+            <li>Shoot from straight above in even light; avoid strong shadows.</li>
+            <li>Pieces cut off by the photo's edge are left out automatically.</li>
+            <li>Pieces that touch and share a colour come out as one shape, so leave a gap.</li>
+          </ul>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-[1fr_280px] gap-4">
+      <div className="bg-white border border-stone-200 rounded p-2">
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${photo.w} ${photo.h}`}
+          className={`w-full h-auto max-h-[70dvh] ${tapMode ? 'cursor-crosshair' : ''}`}
+          onClick={onImageTap}
+          role="img"
+          aria-label="Photo with detected pieces"
+        >
+          <image href={photo.dataUrl} width={photo.w} height={photo.h} opacity={0.55} />
+          {pieces.map((p) => (
+            <path
+              key={p.id}
+              d={`M${p.outline.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join('L')}Z`}
+              fill={p.selected ? p.color : 'transparent'}
+              fillOpacity={0.9}
+              stroke={p.selected ? '#111' : '#c026d3'}
+              strokeWidth={Math.max(1.5, photo.w / 400)}
+              strokeDasharray={p.selected ? undefined : `${photo.w / 120} ${photo.w / 180}`}
+              style={{ cursor: 'pointer' }}
+              onClick={(e) => {
+                if (tapMode) return;
+                e.stopPropagation();
+                setPieces((ps) => ps.map((x) => (x.id === p.id ? { ...x, selected: !x.selected } : x)));
+              }}
+            />
+          ))}
+        </svg>
+      </div>
+      <div className="space-y-3 text-xs">
+        <div className="bg-white border border-stone-200 rounded p-3 space-y-3">
+          <div className="font-serif text-base">{busy || `${selected.length} of ${pieces.length} pieces selected`}</div>
+          <p className="text-stone-500">Tap a piece to include or leave it out. Dashed outlines are left out.</p>
+          <div className="space-y-1">
+            <div className="flex justify-between text-stone-600">
+              <span>Sensitivity</span>
+              <span className="font-mono">{sens}</span>
+            </div>
+            <input type="range" min={0} max={100} value={sens} onChange={(e) => setSens(Number(e.target.value))} className="w-full accent-stone-900" aria-label="Sensitivity" />
+            <p className="text-stone-500">Raise it if pale pieces are missed or two colours merge; lower it if the background is picked up.</p>
+          </div>
+          <button type="button" onClick={() => setTapMode((v) => !v)} className={tapMode ? `${btnDark} w-full` : `${btnLight} w-full`}>
+            <WandSparkles className="w-3.5 h-3.5" /> {tapMode ? 'Tap a missed piece on the photo… (tap here when done)' : 'Tap to add a missed piece'}
+          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" className={btnLight} onClick={() => setPieces((ps) => ps.map((p) => ({ ...p, selected: true })))}>Select all</button>
+            <button type="button" className={btnLight} onClick={() => setPieces((ps) => ps.map((p) => ({ ...p, selected: false })))}>Select none</button>
+          </div>
+          {error && <p className="text-red-700">{error}</p>}
+          <button type="button" disabled={!selected.length || !!busy} onClick={addToCollection} className={`${btnDark} w-full py-2.5 text-sm`}>
+            <Plus className="w-4 h-4" /> Add {selected.length} cut{selected.length === 1 ? '' : 's'} to collection
+          </button>
+          <button type="button" onClick={() => { setPhoto(null); setPieces([]); setQueue([]); }} className={`${btnLight} w-full`}>
+            Cancel
+          </button>
+          {queue.length > 0 && <p className="text-stone-500">{queue.length} more photo{queue.length === 1 ? '' : 's'} after this one.</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------
+function CutCard({ cut, selected, onToggle, onTrash, actions }) {
+  return (
+    <div className={`bg-white border rounded p-2 flex flex-col gap-1.5 ${selected ? 'border-stone-900 ring-1 ring-stone-900' : 'border-stone-200'}`}>
+      <button type="button" onClick={onToggle} className="h-28 md:h-32 bg-[#F2EFE8] rounded p-2" aria-pressed={!!selected} aria-label={`Select ${cut.name}`}>
+        <span className="block w-full h-full" dangerouslySetInnerHTML={{ __html: cutSvg(cut) }} />
+      </button>
+      <div className="flex items-center justify-between gap-1 text-[11px]">
+        <span className="truncate" title={cut.name}>{cut.name}</span>
+        <span className="flex items-center shrink-0">
+          {actions}
+          {onTrash && (
+            <button type="button" onClick={onTrash} className="p-1 text-stone-400 hover:text-red-700" aria-label={`Delete ${cut.name}`} title="Delete">
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function CollectionView({ cuts, onTrash, onAdd, onImport }) {
+  const [filter, setFilter] = useState('all');
+  const [sel, setSel] = useState(() => new Set());
+  const [candidates, setCandidates] = useState([]);
+  const [count, setCount] = useState(12);
+  const shown = cuts.filter((r) => filter === 'all' || r.spec.source === filter);
+  const pool = sel.size ? cuts.filter((r) => sel.has(r.id)) : cuts;
+
+  const make = () => {
+    const made = newShapes(pool.map((r) => ({ ...r.spec, id: r.id })), { count, seed: `${Date.now()}` });
+    setCandidates(made.map((c) => ({ ...c, keep: true })));
+  };
+
+  if (!cuts.length) {
+    return (
+      <div className="max-w-xl mx-auto text-center py-16 space-y-3">
+        <Scissors className="w-8 h-8 mx-auto text-stone-400" />
+        <p className="font-serif text-lg">No cuts yet</p>
+        <p className="text-sm text-stone-500">Import a photo of your paper cuts to start your collection.</p>
+        <button type="button" onClick={onImport} className={`${btnDark} mx-auto`}>
+          <Camera className="w-4 h-4" /> Import photos
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-6xl mx-auto space-y-4">
+      <div className="bg-white border border-stone-200 rounded p-3 flex flex-wrap items-center gap-2 text-xs">
+        <div className="flex border border-stone-300 rounded overflow-hidden">
+          {[['all', 'All'], ['photo', 'From photos'], ['generated', 'Generated']].map(([id, label]) => (
+            <button key={id} type="button" onClick={() => setFilter(id)} className={seg(filter === id)}>{label}</button>
+          ))}
+        </div>
+        <span className="text-stone-500">{sel.size ? `${sel.size} selected` : 'Tap cuts to choose which ones to work with (none = all)'}</span>
+        <span className="flex-1" />
+        {sel.size > 0 && (
+          <>
+            <button type="button" className={btnLight} onClick={() => setSel(new Set())}>Clear selection</button>
+            <button type="button" className={btnLight} onClick={() => { onTrash([...sel]); setSel(new Set()); }}>
+              <Trash2 className="w-3.5 h-3.5" /> Delete {sel.size}
+            </button>
+          </>
+        )}
+      </div>
+
+      <div className="bg-white border border-stone-200 rounded p-3 space-y-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <Shapes className="w-4 h-4" />
+          <span className="font-medium">Make new shapes</span>
+          <span className="text-stone-500">from {sel.size ? 'the selected cuts' : 'all cuts'}: blends, fused pairs, bites, slices and mirrored folds.</span>
+          <span className="flex-1" />
+          <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="border border-stone-300 rounded px-2 py-1.5 bg-white" aria-label="How many new shapes">
+            {[6, 12, 24, 48].map((n) => <option key={n} value={n}>{n} shapes</option>)}
+          </select>
+          <button type="button" className={btnDark} onClick={make} disabled={!pool.length}>
+            <Sparkles className="w-3.5 h-3.5" /> Make
+          </button>
+        </div>
+        {candidates.length > 0 && (
+          <div className="space-y-2 pt-2 border-t border-stone-100">
+            <p className="text-stone-500">Tap to un-keep the ones you don't want, then add the rest to your collection.</p>
+            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2">
+              {candidates.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setCandidates((cs) => cs.map((x) => (x.id === c.id ? { ...x, keep: !x.keep } : x)))}
+                  className={`relative h-24 bg-[#F2EFE8] rounded p-1.5 border ${c.keep ? 'border-stone-900' : 'border-transparent opacity-40'}`}
+                  title={c.name}
+                  aria-pressed={c.keep}
+                >
+                  <span className="block w-full h-full" dangerouslySetInnerHTML={{ __html: cutSvg(c) }} />
+                  {c.keep && <Check className="absolute top-1 right-1 w-3.5 h-3.5 text-stone-900" />}
+                </button>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className={btnDark}
+                disabled={!candidates.some((c) => c.keep)}
+                onClick={() => {
+                  onAdd(candidates.filter((c) => c.keep).map(({ keep, ...c }) => c)); // eslint-disable-line no-unused-vars
+                  setCandidates([]);
+                  setFilter('all');
+                }}
+              >
+                <Plus className="w-3.5 h-3.5" /> Add {candidates.filter((c) => c.keep).length} to collection
+              </button>
+              <button type="button" className={btnLight} onClick={make}>Try again</button>
+              <button type="button" className={btnLight} onClick={() => setCandidates([])}>Discard</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 gap-2 md:gap-3">
+        {shown.map((r) => (
+          <CutCard
+            key={r.id}
+            cut={r.spec}
+            selected={sel.has(r.id)}
+            onToggle={() => setSel((s) => { const n = new Set(s); if (n.has(r.id)) n.delete(r.id); else n.add(r.id); return n; })}
+            onTrash={() => onTrash([r.id])}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------
+function GenerateView({ cuts, palettes, designs, setDesigns, savedIds, onSave, onImport }) {
+  const [count, setCount] = useState(12);
+  const [layout, setLayout] = useState('mix');
+  const [background, setBackground] = useState('mix');
+  const [colorMode, setColorMode] = useState('paper');
+  const [maxPieces, setMaxPieces] = useState(3);
+  const [useSel, setUseSel] = useState('all');
+  const [inches, setInches] = useState(36);
+
+  const pool = useSel === 'photo' ? cuts.filter((r) => r.spec.source === 'photo') : useSel === 'generated' ? cuts.filter((r) => r.spec.source === 'generated') : cuts;
+  const pal = palettes.find((p) => p.id === colorMode);
+
+  const generate = () => {
+    const ds = composeDesigns(pool.map((r) => ({ ...r.spec, id: r.id })), {
+      count,
+      layout,
+      background,
+      colors: pal ? Object.values(pal.roles) : 'paper',
+      piecesMin: 2,
+      piecesMax: maxPieces,
+      seed: `${Date.now()}`,
+    });
+    setDesigns(ds);
+  };
+
+  if (!cuts.length) {
+    return (
+      <div className="max-w-xl mx-auto text-center py-16 space-y-3">
+        <p className="font-serif text-lg">Import some cuts first</p>
+        <p className="text-sm text-stone-500">Designs are built from the cuts in your collection.</p>
+        <button type="button" onClick={onImport} className={`${btnDark} mx-auto`}>
+          <Camera className="w-4 h-4" /> Import photos
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-6xl mx-auto space-y-4">
+      <div className="bg-white border border-stone-200 rounded p-3 md:p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <Seg label="Layout" value={layout} set={setLayout} options={[['mix', 'Mix'], ['stack', 'Layered'], ['scatter', 'Scattered'], ['mirror', 'Mirrored']]} />
+        <Seg label="Background" value={background} set={setBackground} options={[['mix', 'Mix'], ['none', 'None'], ['square', 'Square'], ['rect', 'Rectangle'], ['circle', 'Circle']]} />
+        <div className="space-y-1">
+          <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Colours</div>
+          <select value={colorMode} onChange={(e) => setColorMode(e.target.value)} className="border border-stone-300 rounded px-2 py-1.5 bg-white w-full md:w-auto" aria-label="Colours">
+            <option value="paper">Paper colours (as cut)</option>
+            {palettes.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </div>
+        <Seg label="Use cuts" value={useSel} set={setUseSel} options={[['all', `All (${cuts.length})`], ['photo', 'From photos'], ['generated', 'Generated']]} />
+        <div className="space-y-1">
+          <div className="flex justify-between text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
+            <span>Pieces per design (up to)</span>
+            <span className="font-mono">{maxPieces}</span>
+          </div>
+          <input type="range" min={2} max={5} value={maxPieces} onChange={(e) => setMaxPieces(Number(e.target.value))} className="w-full accent-stone-900" aria-label="Pieces per design" />
+        </div>
+        <div className="flex items-end gap-2">
+          <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="border border-stone-300 rounded px-2 py-2 bg-white" aria-label="How many designs">
+            {[6, 12, 24, 48].map((n) => <option key={n} value={n}>{n} designs</option>)}
+          </select>
+          <button type="button" onClick={generate} disabled={!pool.length} className={`${btnDark} flex-1 py-2.5 text-sm`}>
+            <Sparkles className="w-4 h-4" /> Generate designs
+          </button>
+        </div>
+      </div>
+
+      {designs.length > 0 && (
+        <>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-stone-500">{designs.length} designs · tap ♥ to keep one</span>
+            <span className="flex-1" />
+            <label className="flex items-center gap-1.5 text-stone-600">
+              Download size
+              <input type="number" min={6} max={240} value={inches} onChange={(e) => setInches(Math.max(6, Math.min(240, Number(e.target.value) || 36)))} className="w-16 border border-stone-300 rounded px-2 py-1 text-right" aria-label="Longest side in inches" />
+              in
+            </label>
+            <button type="button" className={btnLight} onClick={() => onSave(designs.filter((d) => !savedIds.has(d.id)))}>
+              <Heart className="w-3.5 h-3.5" /> Keep all
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 md:gap-3">
+            {designs.map((d, i) => (
+              <DesignCard
+                key={d.id}
+                design={d}
+                label={`#${i + 1}`}
+                saved={savedIds.has(d.id)}
+                onSave={() => onSave([d])}
+                onDownload={() => downloadText(`paper-cut-design-${i + 1}.svg`, designSvg(d, { longestIn: inches }))}
+              />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Seg({ value, set, options, label }) {
+  return (
+    <div className="space-y-1">
+      <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">{label}</div>
+      <div className="flex flex-wrap border border-stone-300 rounded overflow-hidden w-fit">
+        {options.map(([id, l]) => (
+          <button key={id} type="button" onClick={() => set(id)} className={seg(value === id)}>{l}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function DesignCard({ design, label, saved, onSave, onDownload, onTrash }) {
+  return (
+    <div className="bg-white border border-stone-200 rounded p-2 flex flex-col gap-1.5">
+      <div className="relative aspect-square bg-[#F7F4EE] rounded">
+        <div className="absolute inset-2" dangerouslySetInnerHTML={{ __html: designSvg(design) }} />
+      </div>
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="text-stone-500 truncate">{label}</span>
+        <span className="flex items-center">
+          {onSave && (
+            <button type="button" onClick={onSave} disabled={saved} className="p-1 text-rose-600 disabled:opacity-100" aria-label={saved ? 'Kept' : 'Keep this design'} title={saved ? 'Kept' : 'Keep'}>
+              <Heart className={`w-3.5 h-3.5 ${saved ? 'fill-rose-600' : ''}`} />
+            </button>
+          )}
+          <button type="button" onClick={onDownload} className="p-1 text-stone-600" aria-label="Download SVG" title="Download SVG">
+            <Download className="w-3.5 h-3.5" />
+          </button>
+          {onTrash && (
+            <button type="button" onClick={onTrash} className="p-1 text-stone-400 hover:text-red-700" aria-label="Delete design" title="Delete">
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function SavedView({ saved, onTrash }) {
+  const [inches, setInches] = useState(36);
+  if (!saved.length) {
+    return (
+      <div className="max-w-xl mx-auto text-center py-16 space-y-2">
+        <Heart className="w-8 h-8 mx-auto text-stone-400" />
+        <p className="font-serif text-lg">No saved designs yet</p>
+        <p className="text-sm text-stone-500">Generate designs and tap ♥ on the ones you like.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="max-w-6xl mx-auto space-y-3">
+      <div className="flex items-center gap-2 text-xs">
+        <span className="text-stone-500">{saved.length} saved design{saved.length === 1 ? '' : 's'}</span>
+        <span className="flex-1" />
+        <label className="flex items-center gap-1.5 text-stone-600">
+          Download size
+          <input type="number" min={6} max={240} value={inches} onChange={(e) => setInches(Math.max(6, Math.min(240, Number(e.target.value) || 36)))} className="w-16 border border-stone-300 rounded px-2 py-1 text-right" aria-label="Longest side in inches" />
+          in
+        </label>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 md:gap-3">
+        {saved.map((r, i) => (
+          <DesignCard
+            key={r.id}
+            design={r.spec}
+            label={`Design ${saved.length - i}`}
+            onDownload={() => downloadText(`paper-cut-design-${saved.length - i}.svg`, designSvg(r.spec, { longestIn: inches }))}
+            onTrash={() => onTrash(r.id)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+

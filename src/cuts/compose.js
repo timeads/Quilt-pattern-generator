@@ -1,0 +1,283 @@
+// Generators for the paper-cut collection:
+//  - newShapes: new cuts made from existing ones, the way paper is worked:
+//      blend (in-between of two cuts), fuse (two overlapped into one), bite (a curved notch),
+//      slice (a straight cut), mirror (folded-paper symmetry).
+//  - composeDesigns: layered/scattered/mirrored arrangements with an optional background.
+import {
+  area, bbox, centroid, ellipse, halfPlane, intersection, difference, union, isSimple,
+  morph, normalize, resample, simplify, transform, toPath, r4,
+} from './geometry.js';
+
+export function rng(seed) {
+  let h = 1779033703 ^ String(seed).length;
+  for (const ch of String(seed)) {
+    h = Math.imul(h ^ ch.charCodeAt(0), 3432918353);
+    h = (h << 13) | (h >>> 19);
+  }
+  let t = h >>> 0;
+  const next = () => {
+    t += 0x6d2b79f5;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+  return {
+    next,
+    range: (a, b) => a + (b - a) * next(),
+    int: (a, b) => Math.floor(a + (b - a + 1) * next()),
+    pick: (arr) => arr[Math.floor(next() * arr.length)],
+    chance: (p) => next() < p,
+    shuffle: (arr) => {
+      const a = arr.slice();
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(next() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+      }
+      return a;
+    },
+  };
+}
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+// Outline sanity: one simple ring, not a sliver, a manageable number of points
+function tidy(pts) {
+  if (!pts || pts.length < 3) return null;
+  let p = normalize(pts);
+  p = simplify(p, 0.004);
+  if (p.length > 220) p = simplify(p, 0.008);
+  if (p.length < 3 || !isSimple(p)) return null;
+  const b = bbox(p);
+  if (area(p) < 0.08 * b.w * b.h || Math.min(b.w, b.h) < 0.08) return null;
+  return normalize(p);
+}
+
+const NEW_SHAPE_OPS = {
+  blend(R, a, b) {
+    return { pts: morph(a.pts, b.pts, R.range(0.3, 0.7)), from: [a, b], label: 'Blend' };
+  },
+  fuse(R, a, b) {
+    const ba = bbox(a.pts);
+    const [cx, cy] = centroid(a.pts);
+    const ang = R.range(0, Math.PI * 2);
+    const reach = Math.max(ba.w, ba.h) * R.range(0.25, 0.45);
+    const placed = transform(b.pts, { x: cx + Math.cos(ang) * reach, y: cy + Math.sin(ang) * reach, scale: R.range(0.45, 0.8), rot: R.range(-0.5, 0.5), flip: R.chance(0.5) });
+    return { pts: union(a.pts, placed), from: [a, b], label: 'Fuse' };
+  },
+  bite(R, a, b) {
+    const ring = resample(a.pts, 64);
+    const [ex, ey] = R.pick(ring);
+    const ba = bbox(a.pts);
+    const s = Math.max(ba.w, ba.h);
+    const useCut = b && R.chance(0.4);
+    const cutter = useCut
+      ? transform(b.pts, { x: ex, y: ey, scale: R.range(0.25, 0.45), rot: R.range(0, 6.28) })
+      : ellipse(ex, ey, s * R.range(0.12, 0.3), s * R.range(0.12, 0.3));
+    return { pts: difference(a.pts, cutter), from: useCut ? [a, b] : [a], label: 'Bite' };
+  },
+  slice(R, a) {
+    const c = centroid(a.pts);
+    const ba = bbox(a.pts);
+    const p = [c[0] + R.range(-0.25, 0.25) * ba.w, c[1] + R.range(-0.25, 0.25) * ba.h];
+    const hp = halfPlane(p, R.range(0, Math.PI * 2), 10);
+    const part = intersection(a.pts, hp);
+    if (!part || area(part) < area(a.pts) * 0.45) return { pts: null };
+    return { pts: part, from: [a], label: 'Slice' };
+  },
+  mirror(R, a) {
+    const ba = bbox(a.pts);
+    const x = ba.x + ba.w * R.range(0.4, 0.75);
+    const left = intersection(a.pts, halfPlane([x, ba.y - 1], Math.PI / 2, 10));
+    if (!left) return { pts: null };
+    const right = left.map(([px, py]) => [2 * x - px, py]).reverse();
+    return { pts: union(left, right), from: [a], label: 'Mirror' };
+  },
+};
+
+/**
+ * cuts: [{ id, name, color, pts }] (normalized). Returns new cut specs (not saved yet).
+ */
+export function newShapes(cuts, { count = 12, ops = Object.keys(NEW_SHAPE_OPS), seed = Date.now() } = {}) {
+  const R = rng(seed);
+  const out = [];
+  if (!cuts.length) return out;
+  for (let tries = 0; out.length < count && tries < count * 12; tries++) {
+    const op = R.pick(ops);
+    const a = R.pick(cuts);
+    const others = cuts.filter((c) => c.id !== a.id);
+    const b = others.length ? R.pick(others) : null;
+    if ((op === 'blend' || op === 'fuse') && !b) continue;
+    let res;
+    try {
+      res = NEW_SHAPE_OPS[op](R, a, b);
+    } catch {
+      continue;
+    }
+    const pts = tidy(res.pts);
+    if (!pts) continue;
+    out.push({
+      id: `cut_${uid()}`,
+      type: 'cut',
+      name: `${res.label} of ${res.from.map((c) => c.name).join(' + ')}`,
+      color: a.color,
+      pts,
+      source: 'generated',
+      op,
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------
+// Designs
+// ---------------------------------------------------------------------------------
+const BACKGROUNDS = ['none', 'square', 'rect', 'circle'];
+
+function luminance(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    v /= 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+const contrast = (a, b) => {
+  const la = luminance(a), lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+
+function placeStack(R, picks) {
+  const layers = [];
+  const base = picks[0];
+  const B = transform(base.pts, { x: 0, y: 0, scale: 1, rot: R.range(-0.12, 0.12), flip: R.chance(0.5) });
+  layers.push({ cut: base, pts: B });
+  const bb = bbox(B);
+  for (let i = 1; i < picks.length; i++) {
+    const isAccent = i === picks.length - 1 && picks.length > 2 && R.chance(0.6);
+    // Layers overlap a lot, like pieces laid on top of each other; a small accent sits inside
+    const s = isAccent ? R.range(0.12, 0.25) : R.range(0.55, 0.95);
+    const x = bb.x + bb.w * R.range(isAccent ? 0.3 : 0.15, isAccent ? 0.7 : 0.85);
+    const y = bb.y + bb.h * R.range(isAccent ? 0.35 : 0.1, isAccent ? 0.85 : 0.9);
+    layers.push({ cut: picks[i], pts: transform(picks[i].pts, { x, y, scale: s, rot: R.range(-0.15, 0.15), flip: R.chance(0.5) }) });
+  }
+  return layers;
+}
+
+function placeScatter(R, picks) {
+  const layers = [];
+  const cols = Math.ceil(Math.sqrt(picks.length));
+  const order = R.shuffle(picks.map((_, i) => i));
+  picks.forEach((cut, k) => {
+    const cell = order[k];
+    const cx = (cell % cols) + 0.5 + R.range(-0.15, 0.15);
+    const cy = Math.floor(cell / cols) + 0.5 + R.range(-0.15, 0.15);
+    layers.push({ cut, pts: transform(cut.pts, { x: cx, y: cy, scale: R.range(0.6, 0.85), rot: R.range(-0.35, 0.35), flip: R.chance(0.5) }) });
+  });
+  return layers;
+}
+
+function placeMirror(R, picks) {
+  const a = picks[0];
+  const one = transform(a.pts, { x: 0, y: 0, scale: 1, rot: R.range(-0.2, 0.2) });
+  const b = bbox(one);
+  const axis = b.x + b.w * R.range(0.85, 1.05); // touch or slightly overlap at the fold
+  const shifted = one;
+  const mirrored = one.map(([x, y]) => [2 * axis - x, y]).reverse();
+  const layers = [{ cut: a, pts: shifted }, { cut: a, pts: mirrored, mirror: true }];
+  if (picks[1]) {
+    layers.push({ cut: picks[1], pts: transform(picks[1].pts, { x: axis, y: b.y + b.h * R.range(0.3, 0.7), scale: R.range(0.3, 0.55), rot: 0 }) });
+  }
+  return layers;
+}
+
+/**
+ * opts: { count, layout: 'stack'|'scatter'|'mirror'|'mix', background: 'none'|'square'|'rect'|'circle'|'mix',
+ *         colors: 'paper' | [hex...], piecesMin, piecesMax, seed }
+ */
+export function composeDesigns(cuts, opts = {}) {
+  const { count = 12, layout = 'mix', background = 'mix', colors = 'paper', piecesMin = 2, piecesMax = 3, seed = Date.now() } = opts;
+  const R = rng(seed);
+  const designs = [];
+  if (!cuts.length) return designs;
+  for (let d = 0; d < count; d++) {
+    const lay = layout === 'mix' ? R.pick(['stack', 'stack', 'stack', 'scatter', 'mirror', 'mirror']) : layout;
+    const bg = background === 'mix' ? R.pick(BACKGROUNDS) : background;
+    const k = lay === 'mirror' ? R.int(1, 2) : Math.min(cuts.length * 2, R.int(piecesMin, Math.max(piecesMin, piecesMax)));
+    const picks = Array.from({ length: k }, (_, i) => (i < cuts.length ? R.shuffle(cuts)[i % cuts.length] : R.pick(cuts)));
+    let layers = lay === 'stack' ? placeStack(R, picks) : lay === 'scatter' ? placeScatter(R, picks) : placeMirror(R, picks);
+
+    // Colours: paper colours as cut, or drawn from a palette (adjacent layers differ, background contrasts)
+    let bgColor = '#F3EEE4';
+    if (Array.isArray(colors) && colors.length) {
+      const pal = R.shuffle(colors);
+      bgColor = bg === 'none' ? null : pal[0];
+      const avail = bg === 'none' ? pal : pal.slice(1).length ? pal.slice(1) : pal;
+      layers = layers.map((l, i) => ({ ...l, color: avail[i % avail.length] }));
+    } else {
+      layers = layers.map((l) => ({ ...l, color: l.cut.color }));
+      if (bg !== 'none') {
+        // Cream paper unless a piece would disappear against it, then a dark ground
+        const minC = (c) => Math.min(...layers.map((l) => contrast(c, l.color)));
+        bgColor = minC('#F3EEE4') >= 1.5 ? '#F3EEE4' : minC('#E2D6C2') >= 1.5 ? '#E2D6C2' : R.pick(['#1F2421', '#2B3A55']);
+      }
+    }
+
+    // Fit into the frame
+    const all = layers.flatMap((l) => l.pts);
+    const gb = bbox(all);
+    let W, H, margin;
+    if (bg === 'none') {
+      const s = 1 / Math.max(gb.w, gb.h);
+      W = gb.w * s;
+      H = gb.h * s;
+      margin = 0;
+    } else if (bg === 'square' || bg === 'circle') {
+      W = 1;
+      H = 1;
+      margin = bg === 'circle' ? 0.2 : 0.1;
+    } else {
+      const portrait = gb.h >= gb.w;
+      W = portrait ? 2 / 3 : 1;
+      H = portrait ? 1 : 2 / 3;
+      margin = 0.08;
+    }
+    const iw = W * (1 - 2 * margin), ih = H * (1 - 2 * margin);
+    const s = Math.min(iw / (gb.w || 1), ih / (gb.h || 1));
+    const ox = (W - gb.w * s) / 2 - gb.x * s;
+    const oy = (H - gb.h * s) / 2 - gb.y * s;
+    const placed = layers.map((l) => ({
+      color: l.color,
+      cutId: l.cut.id,
+      pts: l.pts.map(([x, y]) => [r4(x * s + ox), r4(y * s + oy)]),
+    }));
+    designs.push({
+      id: `design_${uid()}`,
+      type: 'design',
+      layout: lay,
+      background: { shape: bg, color: bgColor },
+      W: r4(W),
+      H: r4(H),
+      layers: placed,
+    });
+  }
+  return designs;
+}
+
+/** SVG for a design. For downloads pass longestIn to size it in inches. */
+export function designSvg(design, { longestIn = null } = {}) {
+  const { W, H, background, layers } = design;
+  const size = longestIn
+    ? `width="${r4((W / Math.max(W, H)) * longestIn)}in" height="${r4((H / Math.max(W, H)) * longestIn)}in"`
+    : 'width="100%" height="100%" preserveAspectRatio="xMidYMid meet"';
+  let bg = '';
+  if (background.shape === 'circle') bg = `<circle cx="${W / 2}" cy="${H / 2}" r="${Math.min(W, H) / 2}" fill="${background.color}"/>`;
+  else if (background.shape !== 'none') bg = `<rect width="${W}" height="${H}" fill="${background.color}"/>`;
+  const body = layers.map((l) => `<path d="${toPath(l.pts, 4)}" fill="${l.color}"/>`).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" ${size}>${bg}${body}</svg>`;
+}
+
+export function cutSvg(cut, color = cut.color) {
+  const b = bbox(cut.pts);
+  const pad = 0.04;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${b.x - pad} ${b.y - pad} ${b.w + 2 * pad} ${b.h + 2 * pad}" width="100%" height="100%" preserveAspectRatio="xMidYMid meet"><path d="${toPath(cut.pts, 4)}" fill="${color}"/></svg>`;
+}

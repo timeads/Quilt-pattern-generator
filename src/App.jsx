@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase, mergeLibraries, fetchRemote, pushRows } from './cloud.js';
+import CutsApp from './cuts/CutsApp.jsx';
 import {
   BookOpen,
   CheckCircle2,
@@ -15,6 +16,7 @@ import {
   Star,
   Save,
   Trash2,
+  Scissors,
   Cloud,
   CloudOff,
   LogOut,
@@ -1503,6 +1505,13 @@ const INITIAL_SOURCES = [
 
 export default function PatternRecipesStudio() {
   const [tab, setTab] = useState('studio');
+  // Two generators: quilt patterns and paper cuts
+  const [generator, setGenerator] = useState(() => {
+    try { return localStorage.getItem('prs.generator') === 'cuts' ? 'cuts' : 'quilt'; } catch { return 'quilt'; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('prs.generator', generator); } catch { /* ignore */ }
+  }, [generator]);
   // Phones: the settings sidebar becomes a slide-up panel
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mode, setMode] = useState('strict');
@@ -1924,10 +1933,25 @@ export default function PatternRecipesStudio() {
       {/* Top Reading-Room Navigation */}
       <header className="h-12 shrink-0 px-4 border-b border-stone-300 bg-[#FAF8F4] flex items-center justify-between">
         <div className="flex items-center gap-3 min-w-0">
-          <span className="font-serif text-lg tracking-tight font-medium whitespace-nowrap">Pattern Recipes</span>
-          <span className="hidden sm:inline text-[10px] font-mono uppercase tracking-widest px-2 py-0.5 border border-stone-300 text-stone-500 rounded">
-            Winterthur Studio
-          </span>
+          <span className="hidden sm:inline font-serif text-lg tracking-tight font-medium whitespace-nowrap">Pattern Recipes</span>
+          <div className="flex border border-stone-300 rounded overflow-hidden text-xs shrink-0" role="tablist" aria-label="Generator">
+            {[
+              { id: 'quilt', label: 'Quilt', icon: Grid },
+              { id: 'cuts', label: 'Paper Cuts', icon: Scissors },
+            ].map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={generator === id}
+                onClick={() => { setGenerator(id); setSettingsOpen(false); }}
+                className={`px-2.5 py-1.5 flex items-center gap-1.5 ${generator === id ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
         </div>
         {/* Phones: settings button in the header; tabs move to the bottom bar */}
         <div className="md:hidden flex items-center gap-1.5">
@@ -1944,14 +1968,14 @@ export default function PatternRecipesStudio() {
             <CloudOff className="w-4 h-4" />
           )}
         </button>
-        <button
+        {generator === 'quilt' && <button
           type="button"
           onClick={() => setSettingsOpen(true)}
           className="md:hidden px-3 py-1.5 rounded border border-stone-900 bg-stone-900 text-white text-xs flex items-center gap-1.5"
         >
           <Sliders className="w-3.5 h-3.5" />
           <span>Settings</span>
-        </button>
+        </button>}
         </div>
         <nav className="hidden md:flex items-center gap-1.5 text-xs">
           <button
@@ -1966,7 +1990,7 @@ export default function PatternRecipesStudio() {
             )}
             <span>{session ? (syncState.status === 'error' ? 'Sync problem' : 'Synced') : 'Sign in to sync'}</span>
           </button>
-          {[
+          {generator === 'quilt' && [
             { id: 'studio', label: 'Studio', icon: Sliders },
             { id: 'gallery', label: `Gallery (${library.length})`, icon: Grid },
             { id: 'lineage', label: 'Lineage', icon: GitBranch },
@@ -1990,6 +2014,9 @@ export default function PatternRecipesStudio() {
       </header>
 
       {/* Main Workspace */}
+      {generator === 'cuts' ? (
+        <CutsApp session={session} palettes={allPalettes} />
+      ) : (
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Phones: dim the page behind the settings panel */}
         {settingsOpen && (
@@ -2708,6 +2735,7 @@ export default function PatternRecipesStudio() {
           )}
         </main>
       </div>
+      )}
 
       {accountOpen && (
         <AccountPanel
@@ -2719,7 +2747,7 @@ export default function PatternRecipesStudio() {
         />
       )}
 
-      {lastTrashed && (
+      {generator === 'quilt' && lastTrashed && (
         <div
           role="status"
           className="fixed z-50 left-1/2 -translate-x-1/2 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-6 bg-stone-900 text-white text-sm rounded-lg shadow-lg pl-4 pr-1 py-1 flex items-center gap-3"
@@ -2737,7 +2765,7 @@ export default function PatternRecipesStudio() {
       )}
 
       {/* Phones: bottom tab bar */}
-      <nav className="md:hidden shrink-0 grid grid-cols-4 border-t border-stone-300 bg-[#FAF8F4] pb-[env(safe-area-inset-bottom)]">
+      {generator === 'quilt' && <nav className="md:hidden shrink-0 grid grid-cols-4 border-t border-stone-300 bg-[#FAF8F4] pb-[env(safe-area-inset-bottom)]">
         {[
           { id: 'studio', label: 'Studio', icon: Sliders },
           { id: 'gallery', label: 'Gallery', count: library.length, icon: Grid },
@@ -2764,7 +2792,7 @@ export default function PatternRecipesStudio() {
             <span>{label}</span>
           </button>
         ))}
-      </nav>
+      </nav>}
     </div>
   );
 }

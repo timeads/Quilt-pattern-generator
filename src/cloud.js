@@ -52,12 +52,12 @@ export function mergeLibraries(local, tombstones, remote) {
   return { library, tombstones: nextTombs, push };
 }
 
-export async function fetchRemote() {
+export async function fetchRemote(table = 'patterns') {
   const rows = [];
   const page = 500;
   for (let from = 0; ; from += page) {
     const { data, error } = await supabase
-      .from('patterns')
+      .from(table)
       .select('id, spec, favorite, constraints, deleted_at, updated_at')
       .order('id')
       .range(from, from + page - 1);
@@ -68,9 +68,10 @@ export async function fetchRemote() {
   return rows;
 }
 
-export async function pushRows(rows) {
+export async function pushRows(table, rows) {
+  if (Array.isArray(table)) { rows = table; table = 'patterns'; }
   for (let i = 0; i < rows.length; i += 200) {
-    const { error } = await supabase.from('patterns').upsert(rows.slice(i, i + 200), { onConflict: 'user_id,id' });
+    const { error } = await supabase.from(table).upsert(rows.slice(i, i + 200), { onConflict: 'user_id,id' });
     if (error) throw error;
   }
 }
