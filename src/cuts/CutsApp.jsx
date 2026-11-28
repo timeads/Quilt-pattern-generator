@@ -1,36 +1,37 @@
 // Paper Cuts generator: import photos of cuts → collection → new shapes → designs.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Check, Download, Heart, ImagePlus, Plus, Scissors, Shapes, Sparkles, Trash2, WandSparkles } from 'lucide-react';
-import { loadPhoto, detectPieces, pickPiece } from './detect.js';
+import { ArrowLeft, Brain, Camera, Check, Download, Heart, ImagePlus, Images, Plus, Repeat, Scissors, Shapes, Sparkles, Trash2, WandSparkles } from 'lucide-react';
+import { loadPhoto, detectPieces, pickPiece, backgroundInfo } from './detect.js';
 import { normalize } from './geometry.js';
 import { newShapes, composeDesigns, designSvg, cutSvg } from './compose.js';
-import { useSyncedCollection } from '../useSyncedCollection.js';
+import { downloadText } from '../download.js';
+import { buildProfile, guessBackground, makeReference, variationsOf } from './style.js';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 
-function downloadText(filename, text, type = 'image/svg+xml') {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
-}
 
 const btn = 'px-3 py-2 rounded border text-xs flex items-center justify-center gap-1.5';
 const btnDark = `${btn} bg-stone-900 text-white border-stone-900 disabled:opacity-50`;
 const btnLight = `${btn} bg-white text-stone-800 border-stone-300 hover:bg-stone-100 disabled:opacity-50`;
 const seg = (on) => `px-3 py-1.5 text-xs ${on ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`;
 
-export default function CutsApp({ session, palettes }) {
+export default function CutsApp({ lib, palettes, intent, onIntentDone, onKept }) {
   const [view, setView] = useState('collection');
-  const lib = useSyncedCollection({ storageKey: 'prs.cuts.v1', table: 'cut_library', session });
   const cuts = useMemo(() => lib.items.filter((r) => r.spec.type === 'cut'), [lib.items]);
   const saved = useMemo(() => lib.items.filter((r) => r.spec.type === 'design'), [lib.items]);
+  const references = useMemo(() => lib.items.filter((r) => r.spec.type === 'reference'), [lib.items]);
+  const profile = useMemo(() => buildProfile(references.map((r) => r.spec), saved), [references, saved]);
   const [undo, setUndo] = useState(null);
-  const [designs, setDesigns] = useState([]); // latest generated, not saved yet
+  const [designs, setDesigns] = useState([]); // latest generated, not kept yet
+  const [template, setTemplate] = useState(null); // "More like this" source design
+
+  // "More like this" requested from the Gallery
+  useEffect(() => {
+    if (!intent) return;
+    if (intent.template) setTemplate(intent.template);
+    setView(intent.view || 'generate');
+    onIntentDone?.();
+  }, [intent, onIntentDone]);
 
   useEffect(() => {
     if (!undo) return undefined;
@@ -46,8 +47,8 @@ export default function CutsApp({ session, palettes }) {
   const tabs = [
     { id: 'import', label: 'Import', icon: Camera },
     { id: 'collection', label: `Cuts ${cuts.length}`, icon: Scissors },
+    { id: 'references', label: `My work ${references.length}`, icon: Images },
     { id: 'generate', label: 'Generate', icon: Sparkles },
-    { id: 'saved', label: `Saved ${saved.length}`, icon: Heart },
   ];
 
   return (
@@ -81,18 +82,30 @@ export default function CutsApp({ session, palettes }) {
         {view === 'collection' && (
           <CollectionView cuts={cuts} onTrash={(ids) => trash(ids, ids.length > 1 ? `${ids.length} cuts deleted` : 'Cut deleted')} onAdd={lib.add} onImport={() => setView('import')} />
         )}
+        {view === 'references' && (
+          <ReferencesView
+            references={references}
+            profile={profile}
+            cutCount={cuts.length}
+            onAdd={(specs) => lib.add(specs)}
+            onTrash={(id) => trash([id], 'Reference deleted')}
+            onMoreLike={(spec) => { setTemplate(spec); setView('generate'); }}
+          />
+        )}
         {view === 'generate' && (
           <GenerateView
             cuts={cuts}
             palettes={palettes}
+            profile={profile}
+            template={template}
+            clearTemplate={() => setTemplate(null)}
             designs={designs}
             setDesigns={setDesigns}
             savedIds={new Set(saved.map((s) => s.id))}
-            onSave={(ds) => lib.add(ds)}
+            onSave={(ds) => { lib.add(ds); onKept?.(ds.length); }}
             onImport={() => setView('import')}
           />
         )}
-        {view === 'saved' && <SavedView saved={saved} onTrash={(id) => trash([id], 'Design deleted')} />}
       </div>
 
       {undo && (
@@ -434,29 +447,51 @@ function CollectionView({ cuts, onTrash, onAdd, onImport }) {
 }
 
 // ---------------------------------------------------------------------------------
-function GenerateView({ cuts, palettes, designs, setDesigns, savedIds, onSave, onImport }) {
+function GenerateView({ cuts, palettes, profile, template, clearTemplate, designs, setDesigns, savedIds, onSave, onImport }) {
   const [count, setCount] = useState(12);
   const [layout, setLayout] = useState('mix');
   const [background, setBackground] = useState('mix');
-  const [colorMode, setColorMode] = useState('paper');
-  const [maxPieces, setMaxPieces] = useState(3);
+  const [colorMode, setColorMode] = useState(profile ? 'learned' : 'paper');
+  const [maxPieces, setMaxPieces] = useState(4);
   const [useSel, setUseSel] = useState('all');
   const [inches, setInches] = useState(36);
+  const [styleMode, setStyleMode] = useState(profile ? 'learned' : 'free');
+  const [closeness, setCloseness] = useState(50);
+  const [likeColors, setLikeColors] = useState('same');
+
+  // Once there's something to learn from, default to it
+  const hasProfile = !!profile;
+  useEffect(() => {
+    if (!hasProfile) return;
+    setStyleMode('learned');
+    setColorMode((c) => (c === 'paper' ? 'learned' : c));
+  }, [hasProfile]);
 
   const pool = useSel === 'photo' ? cuts.filter((r) => r.spec.source === 'photo') : useSel === 'generated' ? cuts.filter((r) => r.spec.source === 'generated') : cuts;
   const pal = palettes.find((p) => p.id === colorMode);
+  const poolCuts = pool.map((r) => ({ ...r.spec, id: r.id }));
+  const learnedOn = styleMode === 'learned' && !!profile;
 
   const generate = () => {
-    const ds = composeDesigns(pool.map((r) => ({ ...r.spec, id: r.id })), {
+    const seed = `${Date.now()}`;
+    if (template) {
+      const lp = palettes.find((p) => p.id === likeColors);
+      setDesigns(variationsOf(template, poolCuts, {
+        count, seed, closeness: closeness / 100,
+        colors: lp ? Object.values(lp.roles) : likeColors,
+      }));
+      return;
+    }
+    setDesigns(composeDesigns(poolCuts, {
       count,
       layout,
       background,
-      colors: pal ? Object.values(pal.roles) : 'paper',
+      colors: colorMode === 'learned' ? (profile ? 'learned' : 'paper') : pal ? Object.values(pal.roles) : 'paper',
       piecesMin: 2,
       piecesMax: maxPieces,
-      seed: `${Date.now()}`,
-    });
-    setDesigns(ds);
+      seed,
+      style: learnedOn ? profile : null,
+    }));
   };
 
   if (!cuts.length) {
@@ -473,38 +508,97 @@ function GenerateView({ cuts, palettes, designs, setDesigns, savedIds, onSave, o
 
   return (
     <div className="max-w-6xl mx-auto space-y-4">
-      <div className="bg-white border border-stone-200 rounded p-3 md:p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-        <Seg label="Layout" value={layout} set={setLayout} options={[['mix', 'Mix'], ['stack', 'Layered'], ['scatter', 'Scattered'], ['mirror', 'Mirrored']]} />
-        <Seg label="Background" value={background} set={setBackground} options={[['mix', 'Mix'], ['none', 'None'], ['square', 'Square'], ['rect', 'Rectangle'], ['circle', 'Circle']]} />
-        <div className="space-y-1">
-          <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Colours</div>
-          <select value={colorMode} onChange={(e) => setColorMode(e.target.value)} className="border border-stone-300 rounded px-2 py-1.5 bg-white w-full md:w-auto" aria-label="Colours">
-            <option value="paper">Paper colours (as cut)</option>
-            {palettes.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-        </div>
-        <Seg label="Use cuts" value={useSel} set={setUseSel} options={[['all', `All (${cuts.length})`], ['photo', 'From photos'], ['generated', 'Generated']]} />
-        <div className="space-y-1">
-          <div className="flex justify-between text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
-            <span>Pieces per design (up to)</span>
-            <span className="font-mono">{maxPieces}</span>
+      {template ? (
+        <div className="bg-white border border-stone-900 rounded p-3 md:p-4 text-xs space-y-3">
+          <div className="flex items-center gap-3">
+            <div className="relative w-16 h-16 shrink-0 bg-[#F7F4EE] rounded">
+              <div className="absolute inset-1" dangerouslySetInnerHTML={{ __html: designSvg(template) }} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="font-serif text-base">More like this</div>
+              <p className="text-stone-500">Keeps this design's arrangement, sizes and background, and rebuilds each piece from a similar cut in your collection.</p>
+            </div>
+            <button type="button" className={btnLight} onClick={() => { clearTemplate(); setDesigns([]); }}>
+              <ArrowLeft className="w-3.5 h-3.5" /> Back
+            </button>
           </div>
-          <input type="range" min={2} max={5} value={maxPieces} onChange={(e) => setMaxPieces(Number(e.target.value))} className="w-full accent-stone-900" aria-label="Pieces per design" />
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="space-y-1">
+              <div className="flex justify-between text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
+                <span>Shapes: new ↔ like the original</span>
+                <span className="font-mono">{closeness}</span>
+              </div>
+              <input type="range" min={0} max={100} value={closeness} onChange={(e) => setCloseness(Number(e.target.value))} className="w-full accent-stone-900" aria-label="How close to the original shapes" />
+            </div>
+            <div className="space-y-1">
+              <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Colours</div>
+              <select value={likeColors} onChange={(e) => setLikeColors(e.target.value)} className="border border-stone-300 rounded px-2 py-1.5 bg-white w-full" aria-label="Colours">
+                <option value="same">Same as the original</option>
+                <option value="paper">Paper colours (as cut)</option>
+                {palettes.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </div>
+            <div className="flex items-end gap-2">
+              <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="border border-stone-300 rounded px-2 py-2 bg-white" aria-label="How many designs">
+                {[6, 12, 24, 48].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+              <button type="button" onClick={generate} disabled={!pool.length} className={`${btnDark} flex-1 py-2.5 text-sm`}>
+                <Repeat className="w-4 h-4" /> Make variations
+              </button>
+            </div>
+          </div>
         </div>
-        <div className="flex items-end gap-2">
-          <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="border border-stone-300 rounded px-2 py-2 bg-white" aria-label="How many designs">
-            {[6, 12, 24, 48].map((n) => <option key={n} value={n}>{n} designs</option>)}
-          </select>
-          <button type="button" onClick={generate} disabled={!pool.length} className={`${btnDark} flex-1 py-2.5 text-sm`}>
-            <Sparkles className="w-4 h-4" /> Generate designs
-          </button>
+      ) : (
+        <div className="bg-white border border-stone-200 rounded p-3 md:p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="md:col-span-2 space-y-1">
+            <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Style</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex border border-stone-300 rounded overflow-hidden w-fit">
+                <button type="button" onClick={() => setStyleMode('learned')} disabled={!profile} className={`${seg(learnedOn)} disabled:opacity-40`}>
+                  Learned from my work
+                </button>
+                <button type="button" onClick={() => setStyleMode('free')} className={seg(!learnedOn)}>Free</button>
+              </div>
+              <span className="text-stone-500">
+                {profile
+                  ? `${profile.references} reference${profile.references === 1 ? '' : 's'} + ${profile.saved} kept design${profile.saved === 1 ? '' : 's'}. ${learnedOn ? 'Layout, background, piece count, sizes, overlap, colours and favourite cuts follow your work.' : 'Ignoring your style.'}`
+                  : 'Add your own designs under My work, or keep some designs (♥), and the generator will learn your style.'}
+              </span>
+            </div>
+          </div>
+          <Seg label={learnedOn ? 'Layout (Mix = as learned)' : 'Layout'} value={layout} set={setLayout} options={[['mix', 'Mix'], ['stack', 'Layered'], ['scatter', 'Scattered'], ['mirror', 'Mirrored']]} />
+          <Seg label={learnedOn ? 'Background (Mix = as learned)' : 'Background'} value={background} set={setBackground} options={[['mix', 'Mix'], ['none', 'None'], ['square', 'Square'], ['rect', 'Rectangle'], ['circle', 'Circle']]} />
+          <div className="space-y-1">
+            <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Colours</div>
+            <select value={colorMode} onChange={(e) => setColorMode(e.target.value)} className="border border-stone-300 rounded px-2 py-1.5 bg-white w-full md:w-auto" aria-label="Colours">
+              {profile && <option value="learned">My colour combinations (learned)</option>}
+              <option value="paper">Paper colours (as cut)</option>
+              {palettes.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </div>
+          <Seg label="Use cuts" value={useSel} set={setUseSel} options={[['all', `All (${cuts.length})`], ['photo', 'From photos'], ['generated', 'Generated']]} />
+          <div className="space-y-1">
+            <div className="flex justify-between text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
+              <span>Pieces per design (up to)</span>
+              <span className="font-mono">{maxPieces}</span>
+            </div>
+            <input type="range" min={2} max={6} value={maxPieces} onChange={(e) => setMaxPieces(Number(e.target.value))} className="w-full accent-stone-900" aria-label="Pieces per design" />
+          </div>
+          <div className="flex items-end gap-2">
+            <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="border border-stone-300 rounded px-2 py-2 bg-white" aria-label="How many designs">
+              {[6, 12, 24, 48].map((n) => <option key={n} value={n}>{n} designs</option>)}
+            </select>
+            <button type="button" onClick={generate} disabled={!pool.length} className={`${btnDark} flex-1 py-2.5 text-sm`}>
+              <Sparkles className="w-4 h-4" /> Generate designs
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {designs.length > 0 && (
         <>
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-stone-500">{designs.length} designs · tap ♥ to keep one</span>
+            <span className="text-stone-500">{designs.length} designs · ♥ keeps one in the Gallery and teaches the generator</span>
             <span className="flex-1" />
             <label className="flex items-center gap-1.5 text-stone-600">
               Download size
@@ -574,40 +668,282 @@ function DesignCard({ design, label, saved, onSave, onDownload, onTrash }) {
   );
 }
 
-function SavedView({ saved, onTrash }) {
-  const [inches, setInches] = useState(36);
-  if (!saved.length) {
+// ---------------------------------------------------------------------------------
+// Small JPEG preview of a reference photo (kept so you can recognise it later)
+function makeThumb(dataUrl, max = 240) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * s);
+      c.height = Math.round(img.height * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      resolve(c.toDataURL('image/jpeg', 0.7));
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+const BG_LABEL = { none: 'None', square: 'Square', rect: 'Rectangle', circle: 'Circle', mix: 'Mix' };
+const LAYOUT_LABEL = { stack: 'Layered', scatter: 'Scattered', mirror: 'Mirrored' };
+
+function Bars({ data, labels }) {
+  const total = Object.values(data).reduce((a, b) => a + b, 0) || 1;
+  return (
+    <div className="space-y-1">
+      {Object.entries(data).sort((a, b) => b[1] - a[1]).map(([k, v]) => (
+        <div key={k} className="flex items-center gap-2">
+          <span className="w-20 shrink-0 text-stone-600">{labels[k] || k}</span>
+          <span className="flex-1 h-2 bg-stone-100 rounded overflow-hidden">
+            <span className="block h-full bg-stone-800" style={{ width: `${Math.round((v / total) * 100)}%` }} />
+          </span>
+          <span className="w-9 text-right font-mono text-stone-500">{Math.round((v / total) * 100)}%</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function StyleSummary({ profile }) {
+  if (!profile) {
     return (
-      <div className="max-w-xl mx-auto text-center py-16 space-y-2">
-        <Heart className="w-8 h-8 mx-auto text-stone-400" />
-        <p className="font-serif text-lg">No saved designs yet</p>
-        <p className="text-sm text-stone-500">Generate designs and tap ♥ on the ones you like.</p>
+      <div className="bg-white border border-stone-200 rounded p-4 text-xs text-stone-600 space-y-1">
+        <div className="flex items-center gap-2 font-serif text-base text-stone-900"><Brain className="w-4 h-4" /> Your style</div>
+        <p>Nothing to learn from yet. Add images of your own finished pieces below, and keep (♥) designs you like when generating. The generator will copy what they have in common.</p>
       </div>
     );
   }
+  const favCuts = Object.keys(profile.cutWeights).length;
   return (
-    <div className="max-w-6xl mx-auto space-y-3">
-      <div className="flex items-center gap-2 text-xs">
-        <span className="text-stone-500">{saved.length} saved design{saved.length === 1 ? '' : 's'}</span>
-        <span className="flex-1" />
-        <label className="flex items-center gap-1.5 text-stone-600">
-          Download size
-          <input type="number" min={6} max={240} value={inches} onChange={(e) => setInches(Math.max(6, Math.min(240, Number(e.target.value) || 36)))} className="w-16 border border-stone-300 rounded px-2 py-1 text-right" aria-label="Longest side in inches" />
-          in
-        </label>
+    <div className="bg-white border border-stone-200 rounded p-4 text-xs space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Brain className="w-4 h-4" />
+        <span className="font-serif text-base">Your style so far</span>
+        <span className="text-stone-500">
+          from {profile.references} reference{profile.references === 1 ? '' : 's'} and {profile.saved} kept design{profile.saved === 1 ? '' : 's'} (references count double, favourites too)
+        </span>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 md:gap-3">
-        {saved.map((r, i) => (
-          <DesignCard
-            key={r.id}
-            design={r.spec}
-            label={`Design ${saved.length - i}`}
-            onDownload={() => downloadText(`paper-cut-design-${saved.length - i}.svg`, designSvg(r.spec, { longestIn: inches }))}
-            onTrash={() => onTrash(r.id)}
-          />
-        ))}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="space-y-1.5">
+          <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Layout</div>
+          <Bars data={profile.layouts} labels={LAYOUT_LABEL} />
+        </div>
+        <div className="space-y-1.5">
+          <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Background</div>
+          <Bars data={profile.backgrounds} labels={BG_LABEL} />
+        </div>
+        <div className="space-y-1.5">
+          <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Pieces &amp; overlap</div>
+          <p className="text-stone-700">
+            Usually {profile.typicalPieces ? (profile.typicalPieces[0] === profile.typicalPieces[1] ? profile.typicalPieces[0] : `${profile.typicalPieces[0]}–${profile.typicalPieces[1]}`) : '—'} pieces
+            {profile.overlap != null ? `, overlapping ${profile.overlap > 0.6 ? 'heavily' : profile.overlap > 0.3 ? 'a fair amount' : 'a little'}` : ''}
+            {profile.accent != null && profile.accent > 0.4 ? ', often with a small accent piece' : ''}.
+          </p>
+          {favCuts > 0 && <p className="text-stone-500">{favCuts} cut{favCuts === 1 ? ' is' : 's are'} favoured because you keep designs that use them.</p>}
+        </div>
+        <div className="space-y-1.5">
+          <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Colours you use</div>
+          <div className="flex flex-wrap gap-1">
+            {profile.palette.map((c) => <span key={c} title={c} className="w-6 h-6 rounded border border-black/10" style={{ background: c }} />)}
+          </div>
+          <p className="text-stone-500">{profile.distinctColorSets} colour combination{profile.distinctColorSets === 1 ? '' : 's'} learned.</p>
+        </div>
       </div>
     </div>
   );
 }
 
+function ReferencesView({ references, profile, cutCount, onAdd, onTrash, onMoreLike }) {
+  const [queue, setQueue] = useState([]);
+  const [photo, setPhoto] = useState(null);
+  const [pieces, setPieces] = useState([]);
+  const [bg, setBg] = useState({ shape: 'none', color: null, removeId: null });
+  const [sens, setSens] = useState(50);
+  const [alsoCuts, setAlsoCuts] = useState(true);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const fileRef = useRef(null);
+  const fileName = useRef('');
+
+  const analyse = (ph, s) => {
+    const ps = detectPieces(ph, s, { bgFromBorder: true });
+    const guess = guessBackground(ph, ps, backgroundInfo(ph));
+    setBg(guess);
+    setPieces(ps.map((p) => ({ ...p, selected: p.id !== guess.removeId })));
+  };
+
+  const openFile = async (file) => {
+    setError('');
+    setBusy('Reading image…');
+    try {
+      const ph = await loadPhoto(file);
+      fileName.current = file.name.replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ').trim();
+      setName(fileName.current || `Reference ${references.length + 1}`);
+      setPhoto(ph);
+      setBusy('Finding pieces…');
+      await new Promise((r) => setTimeout(r, 30));
+      analyse(ph, sens);
+    } catch (e) {
+      setError(e?.message || String(e));
+      setPhoto(null);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  useEffect(() => {
+    if (!photo) return undefined;
+    const t = setTimeout(() => analyse(photo, sens), 350);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sens]);
+
+  const onFiles = (files) => {
+    const list = Array.from(files || []).filter((f) => f.type.startsWith('image/'));
+    if (!list.length) return;
+    setQueue(list.slice(1));
+    openFile(list[0]);
+  };
+
+  const selected = pieces.filter((p) => p.selected);
+
+  const save = async () => {
+    setBusy('Saving…');
+    const thumb = await makeThumb(photo.dataUrl);
+    const ref = makeReference(photo, selected, bg, name.trim() || `Reference ${references.length + 1}`, thumb);
+    const specs = [];
+    if (ref) specs.push(ref);
+    if (alsoCuts) {
+      selected.forEach((p, i) => {
+        specs.push({ id: `cut_${uid()}`, type: 'cut', name: `${ref?.name || 'Reference'} ${i + 1}`, color: p.color, pts: normalize(p.outline), source: 'photo', fromReference: ref?.id });
+      });
+    }
+    onAdd(specs);
+    setBusy('');
+    if (queue.length) {
+      const [next, ...rest] = queue;
+      setQueue(rest);
+      openFile(next);
+    } else {
+      setPhoto(null);
+      setPieces([]);
+    }
+  };
+
+  if (photo) {
+    return (
+      <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-4">
+        <div className="bg-white border border-stone-200 rounded p-2">
+          <svg viewBox={`0 0 ${photo.w} ${photo.h}`} className="w-full h-auto max-h-[70dvh]" role="img" aria-label="Your design with detected pieces">
+            <image href={photo.dataUrl} width={photo.w} height={photo.h} opacity={0.5} />
+            {pieces.map((p) => (
+              <path
+                key={p.id}
+                d={`M${p.outline.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join('L')}Z`}
+                fill={p.selected ? p.color : 'transparent'}
+                fillOpacity={0.9}
+                stroke={p.selected ? '#111' : '#c026d3'}
+                strokeWidth={Math.max(1.5, photo.w / 400)}
+                strokeDasharray={p.selected ? undefined : `${photo.w / 120} ${photo.w / 180}`}
+                style={{ cursor: 'pointer' }}
+                onClick={() => setPieces((ps) => ps.map((x) => (x.id === p.id ? { ...x, selected: !x.selected } : x)))}
+              />
+            ))}
+          </svg>
+        </div>
+        <div className="space-y-3 text-xs">
+          <div className="bg-white border border-stone-200 rounded p-3 space-y-3">
+            <div className="font-serif text-base">{busy || `${selected.length} piece${selected.length === 1 ? '' : 's'} found`}</div>
+            <p className="text-stone-500">Each colour area is one piece. Tap to leave out anything that isn't part of the design (a shadow, a signature).</p>
+            <label className="block space-y-1">
+              <span className="text-stone-600">Name</span>
+              <input value={name} onChange={(e) => setName(e.target.value)} className="w-full border border-stone-300 rounded px-2 py-1.5" />
+            </label>
+            <div className="space-y-1">
+              <span className="text-stone-600">Background</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={bg.shape}
+                  onChange={(e) => {
+                    const shape = e.target.value;
+                    setBg((b) => ({ ...b, shape, color: shape === 'none' ? null : b.color || '#F3EEE4' }));
+                  }}
+                  className="border border-stone-300 rounded px-2 py-1.5 bg-white"
+                  aria-label="Background shape"
+                >
+                  {['none', 'square', 'rect', 'circle'].map((s) => <option key={s} value={s}>{BG_LABEL[s]}</option>)}
+                </select>
+                {bg.shape !== 'none' && (
+                  <input type="color" value={bg.color || '#F3EEE4'} onChange={(e) => setBg((b) => ({ ...b, color: e.target.value }))} className="w-10 h-8 border border-stone-300 rounded" aria-label="Background colour" />
+                )}
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="flex justify-between text-stone-600"><span>Sensitivity</span><span className="font-mono">{sens}</span></div>
+              <input type="range" min={0} max={100} value={sens} onChange={(e) => setSens(Number(e.target.value))} className="w-full accent-stone-900" aria-label="Sensitivity" />
+            </div>
+            <label className="flex items-start gap-2">
+              <input type="checkbox" checked={alsoCuts} onChange={(e) => setAlsoCuts(e.target.checked)} className="mt-0.5" />
+              <span>Also add its pieces to my cuts, so new designs can use these shapes</span>
+            </label>
+            {error && <p className="text-red-700">{error}</p>}
+            <button type="button" disabled={!selected.length || !!busy} onClick={save} className={`${btnDark} w-full py-2.5 text-sm`}>
+              <Brain className="w-4 h-4" /> Learn from this design
+            </button>
+            <button type="button" onClick={() => { setPhoto(null); setPieces([]); setQueue([]); }} className={`${btnLight} w-full`}>Cancel</button>
+            {queue.length > 0 && <p className="text-stone-500">{queue.length} more image{queue.length === 1 ? '' : 's'} after this one.</p>}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-6xl mx-auto space-y-4">
+      <StyleSummary profile={profile} />
+      <div className="bg-white border border-stone-200 rounded p-4 space-y-3 text-xs">
+        <div className="font-serif text-base">Add your own designs</div>
+        <p className="text-stone-600 text-sm">
+          Upload images of finished paper-cut pieces you've made (photos or digital files). The generator measures how you
+          build them (layering, sizes, backgrounds, colours) and makes new designs the same way.
+        </p>
+        <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { onFiles(e.target.files); e.target.value = ''; }} />
+        <button type="button" onClick={() => fileRef.current?.click()} className={`${btnDark} w-full sm:w-auto`}>
+          <ImagePlus className="w-4 h-4" /> Upload my designs
+        </button>
+        {busy && <p className="text-stone-500">{busy}</p>}
+        {error && <p className="text-red-700">{error}</p>}
+        <p className="text-stone-500">Clean images work best: a plain background and flat colour pieces.</p>
+      </div>
+
+      {references.length > 0 && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 md:gap-3">
+          {references.map((r) => (
+            <div key={r.id} className="bg-white border border-stone-200 rounded p-2 flex flex-col gap-1.5">
+              <div className="grid grid-cols-2 gap-1">
+                <div className="relative aspect-square bg-[#F7F4EE] rounded overflow-hidden">
+                  {r.spec.thumb ? <img src={r.spec.thumb} alt="" className="absolute inset-0 w-full h-full object-contain" /> : null}
+                </div>
+                <div className="relative aspect-square bg-[#F7F4EE] rounded" title="As the generator sees it">
+                  <div className="absolute inset-1" dangerouslySetInnerHTML={{ __html: designSvg(r.spec) }} />
+                </div>
+              </div>
+              <div className="text-[11px] truncate" title={r.spec.name}>{r.spec.name}</div>
+              <div className="flex items-center justify-between gap-1 text-[11px]">
+                <button type="button" onClick={() => onMoreLike(r.spec)} disabled={!cutCount} className="px-2 py-1 rounded border border-stone-300 hover:bg-stone-100 flex items-center gap-1 disabled:opacity-40" title={cutCount ? 'More like this' : 'Import cuts first'}>
+                  <Repeat className="w-3 h-3" /> More like this
+                </button>
+                <button type="button" onClick={() => onTrash(r.id)} className="p-1 text-stone-400 hover:text-red-700" aria-label={`Delete ${r.spec.name}`} title="Delete">
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

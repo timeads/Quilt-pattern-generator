@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase, mergeLibraries, fetchRemote, pushRows } from './cloud.js';
 import CutsApp from './cuts/CutsApp.jsx';
+import Gallery from './Gallery.jsx';
+import { useSyncedCollection } from './useSyncedCollection.js';
 import {
   BookOpen,
   CheckCircle2,
@@ -13,10 +15,10 @@ import {
   Shuffle,
   Sliders,
   Sparkles,
-  Star,
   Save,
   Trash2,
   Scissors,
+  Images,
   Cloud,
   CloudOff,
   LogOut,
@@ -1507,7 +1509,12 @@ export default function PatternRecipesStudio() {
   const [tab, setTab] = useState('studio');
   // Two generators: quilt patterns and paper cuts
   const [generator, setGenerator] = useState(() => {
-    try { return localStorage.getItem('prs.generator') === 'cuts' ? 'cuts' : 'quilt'; } catch { return 'quilt'; }
+    try {
+      const v = localStorage.getItem('prs.generator');
+      return v === 'cuts' || v === 'gallery' ? v : 'quilt';
+    } catch {
+      return 'quilt';
+    }
   });
   useEffect(() => {
     try { localStorage.setItem('prs.generator', generator); } catch { /* ignore */ }
@@ -1568,6 +1575,16 @@ export default function PatternRecipesStudio() {
 
   // ---- Cloud sync (Supabase): sign in on each device and the gallery follows you ----
   const [session, setSession] = useState(null);
+  const cutsLib = useSyncedCollection({ storageKey: 'prs.cuts.v1', table: 'cut_library', session });
+  const cutDesigns = useMemo(() => cutsLib.items.filter((r) => r.spec.type === 'design'), [cutsLib.items]);
+  const [cutsIntent, setCutsIntent] = useState(null);
+  const clearCutsIntent = useCallback(() => setCutsIntent(null), []);
+  const [notice, setNotice] = useState(null);
+  useEffect(() => {
+    if (!notice) return undefined;
+    const t = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [notice]);
   const [accountOpen, setAccountOpen] = useState(false);
   const [syncState, setSyncState] = useState({ status: 'idle', at: 0, error: '' });
   const libraryRef = useRef(library);
@@ -1669,8 +1686,6 @@ export default function PatternRecipesStudio() {
     });
     setLastTrashed(null);
   };
-  const [filterMode, setFilterMode] = useState('all');
-  const [filterFav, setFilterFav] = useState(false);
   const [sources, setSources] = useState(INITIAL_SOURCES);
   const [newSrc, setNewSrc] = useState({ title: '', callNumber: '', repository: 'Winterthur Library', transcription: '' });
 
@@ -1742,6 +1757,7 @@ export default function PatternRecipesStudio() {
   // Opening a saved pattern loads its colors and settings into the sidebar, so what you see is that pattern
   // and changing one control starts from it rather than from whatever the sidebar held before.
   const selectRecord = (rec) => {
+    setGenerator('quilt');
     const sp = rec.spec;
     setActiveId(rec.id);
     setTab('studio');
@@ -1835,6 +1851,7 @@ export default function PatternRecipesStudio() {
       const constraints = validateShapes(shapes, spec);
       const { periodText } = buildRecipe(spec, shapes);
       spec.recipeText = periodText;
+      spec.createdAt = Date.now() + i;
       batch.push({
         id: spec.id,
         spec,
@@ -1847,7 +1864,7 @@ export default function PatternRecipesStudio() {
     setLibrary((prev) => [...batch.reverse(), ...prev]);
     if (settingsOpen) {
       setSettingsOpen(false);
-      setTab('gallery');
+      setGenerator('gallery');
     }
     setCatalogSeq((n) => n + count);
     if (batch.length > 0) setActiveId(batch[batch.length - 1].id);
@@ -1880,6 +1897,7 @@ export default function PatternRecipesStudio() {
       const constraints = validateShapes(shapes, childSpec);
       const { periodText } = buildRecipe(childSpec, shapes);
       childSpec.recipeText = periodText;
+      childSpec.createdAt = Date.now() + i;
       copies.push({
         id: childSpec.id,
         spec: childSpec,
@@ -1922,11 +1940,6 @@ export default function PatternRecipesStudio() {
     return out;
   }, [library]);
 
-  const filteredLibrary = library.filter((r) => {
-    if (filterFav && !r.favorite) return false;
-    if (filterMode !== 'all' && r.spec.chaos.mode !== filterMode) return false;
-    return true;
-  });
 
   return (
     <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-[#F5F2EB] text-stone-900 font-sans">
@@ -1936,9 +1949,10 @@ export default function PatternRecipesStudio() {
           <span className="hidden sm:inline font-serif text-lg tracking-tight font-medium whitespace-nowrap">Pattern Recipes</span>
           <div className="flex border border-stone-300 rounded overflow-hidden text-xs shrink-0" role="tablist" aria-label="Generator">
             {[
-              { id: 'quilt', label: 'Quilt', icon: Grid },
-              { id: 'cuts', label: 'Paper Cuts', icon: Scissors },
-            ].map(({ id, label, icon: Icon }) => (
+              { id: 'quilt', label: 'Quilt', short: 'Quilt', icon: Grid },
+              { id: 'cuts', label: 'Paper Cuts', short: 'Cuts', icon: Scissors },
+              { id: 'gallery', label: `Gallery ${library.length + cutDesigns.length}`, short: 'Gallery', icon: Images },
+            ].map(({ id, label, short, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
@@ -1947,8 +1961,9 @@ export default function PatternRecipesStudio() {
                 onClick={() => { setGenerator(id); setSettingsOpen(false); }}
                 className={`px-2.5 py-1.5 flex items-center gap-1.5 ${generator === id ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{label}</span>
+                <Icon className="hidden sm:block w-3.5 h-3.5" />
+                <span className="sm:hidden">{short}</span>
+                <span className="hidden sm:inline">{label}</span>
               </button>
             ))}
           </div>
@@ -1992,7 +2007,6 @@ export default function PatternRecipesStudio() {
           </button>
           {generator === 'quilt' && [
             { id: 'studio', label: 'Studio', icon: Sliders },
-            { id: 'gallery', label: `Gallery (${library.length})`, icon: Grid },
             { id: 'lineage', label: 'Lineage', icon: GitBranch },
             { id: 'sources', label: `Sources (${sources.length})`, icon: BookOpen },
           ].map(({ id, label, icon: Icon }) => (
@@ -2014,8 +2028,28 @@ export default function PatternRecipesStudio() {
       </header>
 
       {/* Main Workspace */}
-      {generator === 'cuts' ? (
-        <CutsApp session={session} palettes={allPalettes} />
+      {generator === 'gallery' ? (
+        <Gallery
+          quilts={library}
+          cutDesigns={cutDesigns}
+          onOpenQuilt={selectRecord}
+          onFavQuilt={(id) => setLibrary((prev) => prev.map((x) => (x.id === id ? { ...x, favorite: !x.favorite, updatedAt: Date.now() } : x)))}
+          onTrashQuilt={trashRecord}
+          onFavCut={(id, favorite) => cutsLib.update(id, { favorite })}
+          onTrashCut={(id) => cutsLib.remove([id])}
+          onRestoreCut={cutsLib.restore}
+          onMoreLike={(spec) => { setCutsIntent({ view: 'generate', template: spec }); setGenerator('cuts'); }}
+          onGoQuilt={() => setGenerator('quilt')}
+          onGoCuts={() => setGenerator('cuts')}
+        />
+      ) : generator === 'cuts' ? (
+        <CutsApp
+          lib={cutsLib}
+          palettes={allPalettes}
+          intent={cutsIntent}
+          onIntentDone={clearCutsIntent}
+          onKept={(n) => setNotice({ text: n > 1 ? `${n} designs kept in the Gallery` : 'Kept in the Gallery' })}
+        />
       ) : (
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Phones: dim the page behind the settings panel */}
@@ -2520,78 +2554,6 @@ export default function PatternRecipesStudio() {
             </div>
           )}
 
-          {tab === 'gallery' && (
-            <div className="flex-1 min-h-0 flex flex-col">
-              <div className="px-3 md:px-4 py-2.5 border-b border-stone-300 bg-[#FAF8F4] flex flex-wrap items-center gap-3 text-xs">
-                <select
-                  value={filterMode}
-                  onChange={(e) => setFilterMode(e.target.value)}
-                  className="border border-stone-300 bg-white rounded px-2 py-1"
-                >
-                  <option value="all">All Modes</option>
-                  <option value="strict">Strict</option>
-                  <option value="improvisational">Improvisational</option>
-                  <option value="chaotic">Chaotic</option>
-                </select>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={filterFav} onChange={(e) => setFilterFav(e.target.checked)} />
-                  <span>Favorites ★</span>
-                </label>
-                <span className="ml-auto font-mono text-stone-500">{filteredLibrary.length} patterns</span>
-              </div>
-              <div className="flex-1 overflow-y-auto p-3 md:p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 md:gap-4 content-start">
-                {filteredLibrary.length === 0 ? (
-                  <div className="col-span-full text-center py-16 text-stone-500 font-serif">
-                    <span className="hidden md:inline">Click “Generate Patterns” on the left to populate the studio gallery.</span>
-                    <span className="md:hidden">Open Settings and tap “Generate Patterns” to fill the gallery.</span>
-                  </div>
-                ) : (
-                  filteredLibrary.map((rec) => (
-                    <div
-                      key={rec.id}
-                      onClick={() => selectRecord(rec)}
-                      className="cursor-pointer bg-white border border-stone-200 hover:border-stone-500 rounded p-2.5 flex flex-col gap-2"
-                    >
-                      <div className="h-32 md:h-40 bg-[#F2EFE8] rounded p-2 flex items-center justify-center overflow-hidden [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full"
-                        dangerouslySetInnerHTML={{ __html: rec.thumbSvg }}
-                      />
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-mono text-stone-500">No. {rec.spec.catalogNo}</span>
-                        <span className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setLibrary((prev) => prev.map((x) => (x.id === rec.id ? { ...x, favorite: !x.favorite, updatedAt: Date.now() } : x)));
-                            }}
-                            className="p-1 text-amber-600"
-                            title={rec.favorite ? 'Remove from favorites' : 'Add to favorites'}
-                            aria-label={rec.favorite ? `Unfavorite ${rec.spec.name}` : `Favorite ${rec.spec.name}`}
-                          >
-                            <Star className={`w-3.5 h-3.5 ${rec.favorite ? 'fill-amber-500' : ''}`} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              trashRecord(rec);
-                            }}
-                            className="p-1 text-stone-400 hover:text-red-700"
-                            title="Delete this design"
-                            aria-label={`Delete ${rec.spec.name}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </span>
-                      </div>
-                      <div className="text-xs font-medium truncate">{rec.spec.name}</div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-
           {tab === 'lineage' && (
             <div className="flex-1 overflow-y-auto p-3 md:p-5 max-w-4xl space-y-3">
               <div>
@@ -2716,7 +2678,7 @@ export default function PatternRecipesStudio() {
                             setting: src.presetSetting || 'fence-rail',
                             source: src,
                           });
-                          setTab('gallery');
+                          setGenerator('gallery');
                         }}
                         className="px-2.5 py-1 bg-stone-900 text-white rounded text-[11px] shrink-0"
                       >
@@ -2747,7 +2709,7 @@ export default function PatternRecipesStudio() {
         />
       )}
 
-      {generator === 'quilt' && lastTrashed && (
+      {generator !== 'cuts' && lastTrashed && (
         <div
           role="status"
           className="fixed z-50 left-1/2 -translate-x-1/2 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-6 bg-stone-900 text-white text-sm rounded-lg shadow-lg pl-4 pr-1 py-1 flex items-center gap-3"
@@ -2758,6 +2720,14 @@ export default function PatternRecipesStudio() {
           </button>
         </div>
       )}
+      {notice && (
+        <div role="status" className="fixed z-50 left-1/2 -translate-x-1/2 bottom-[calc(1.5rem+env(safe-area-inset-bottom))] bg-stone-900 text-white text-sm rounded-lg shadow-lg pl-4 pr-1 py-1 flex items-center gap-3">
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => { setGenerator('gallery'); setNotice(null); }} className="px-3 py-1.5 rounded font-semibold text-amber-300 hover:bg-white/10">
+            Open
+          </button>
+        </div>
+      )}
       {!storageOk && (
         <div className="shrink-0 bg-amber-50 border-t border-amber-200 text-amber-900 text-xs px-4 py-2">
           This browser isn't letting the gallery save (private browsing or storage full), so designs will be lost when the page closes.
@@ -2765,10 +2735,9 @@ export default function PatternRecipesStudio() {
       )}
 
       {/* Phones: bottom tab bar */}
-      {generator === 'quilt' && <nav className="md:hidden shrink-0 grid grid-cols-4 border-t border-stone-300 bg-[#FAF8F4] pb-[env(safe-area-inset-bottom)]">
+      {generator === 'quilt' && <nav className="md:hidden shrink-0 grid grid-cols-3 border-t border-stone-300 bg-[#FAF8F4] pb-[env(safe-area-inset-bottom)]">
         {[
           { id: 'studio', label: 'Studio', icon: Sliders },
-          { id: 'gallery', label: 'Gallery', count: library.length, icon: Grid },
           { id: 'lineage', label: 'Lineage', icon: GitBranch },
           { id: 'sources', label: 'Sources', count: sources.length, icon: BookOpen },
         ].map(({ id, label, count, icon: Icon }) => (

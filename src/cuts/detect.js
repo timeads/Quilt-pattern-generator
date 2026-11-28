@@ -25,6 +25,9 @@ export async function loadPhoto(file) {
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    // Transparent areas (PNG/WebP art) read as black otherwise; treat them as white paper
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
     const { data } = ctx.getImageData(0, 0, w, h);
     return { w, h, rgba: data, dataUrl: canvas.toDataURL('image/jpeg', 0.85), lab: toLab(data, w, h) };
@@ -80,13 +83,24 @@ function boxBlur(src, w, h, r) {
 
 const dE = (lab, i, L, a, b) => Math.hypot(lab.L[i] - L, lab.A[i] - a, lab.B[i] - b);
 
-function dominantColour(lab, n) {
+// Most common colour, over the whole picture or (border=true) just a frame around its edge
+function dominantColour(lab, n, w = 0, h = 0, border = false) {
   const bins = new Map();
-  for (let i = 0; i < n; i += 3) {
-    const k = `${Math.round(lab.L[i] / 6)}|${Math.round(lab.A[i] / 6)}|${Math.round(lab.B[i] / 6)}`;
-    const v = bins.get(k);
+  const idx = [];
+  if (border) {
+    const t = Math.max(2, Math.round(Math.min(w, h) * 0.01));
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) if (x < t || y < t || x >= w - t || y >= h - t) idx.push(y * w + x);
+    }
+  }
+  const list = border ? idx : null;
+  const total = border ? list.length : n;
+  for (let k = 0; k < total; k += border ? 1 : 3) {
+    const i = border ? list[k] : k;
+    const key = `${Math.round(lab.L[i] / 6)}|${Math.round(lab.A[i] / 6)}|${Math.round(lab.B[i] / 6)}`;
+    const v = bins.get(key);
     if (v) { v.c++; v.L += lab.L[i]; v.a += lab.A[i]; v.b += lab.B[i]; }
-    else bins.set(k, { c: 1, L: lab.L[i], a: lab.A[i], b: lab.B[i] });
+    else bins.set(key, { c: 1, L: lab.L[i], a: lab.A[i], b: lab.B[i] });
   }
   let best = null;
   for (const v of bins.values()) if (!best || v.c > best.c) best = v;
@@ -199,10 +213,10 @@ function finishRegion(pix, photo, id, labels) {
  * Auto-detect pieces. sensitivity 0–100: higher splits colours more finely and
  * treats colours closer to the background as pieces.
  */
-export function detectPieces(photo, sensitivity = 50) {
+export function detectPieces(photo, sensitivity = 50, { bgFromBorder = false } = {}) {
   const { w, h, lab } = photo;
   const n = w * h;
-  const [bL, bA, bB] = dominantColour(lab, n);
+  const [bL, bA, bB] = dominantColour(lab, n, w, h, bgFromBorder);
   const bgTol = 22 - sensitivity * 0.14; // 22 → 8
   const grow = 26 - sensitivity * 0.16; // 26 → 10
 
@@ -307,4 +321,17 @@ export function pickPiece(photo, x, y, sensitivity = 50, id = 0) {
   const piece = finishRegion(pix, photo, id, null);
   if (piece) piece.selected = true;
   return piece;
+}
+
+/** The photo's background colour, and whether it looks like plain paper/page (white-ish, low colour). */
+export function backgroundInfo(photo, { fromBorder = true } = {}) {
+  const { w, h, lab, rgba } = photo;
+  const n = w * h;
+  const [L, a, b] = dominantColour(lab, n, w, h, fromBorder);
+  let r = 0, g = 0, bl = 0, c = 0;
+  for (let i = 0; i < n; i += 7) {
+    if (dE(lab, i, L, a, b) < 6) { r += rgba[i * 4]; g += rgba[i * 4 + 1]; bl += rgba[i * 4 + 2]; c++; }
+  }
+  const color = c ? hex(r / c, g / c, bl / c) : '#ffffff';
+  return { color, plain: L > 86 && Math.hypot(a, b) < 12 };
 }

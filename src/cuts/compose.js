@@ -146,18 +146,36 @@ const contrast = (a, b) => {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 };
 
-function placeStack(R, picks) {
+// Weighted pick from { key: weight } (falls back to uniform keys)
+export function pickWeighted(R, weights, fallback) {
+  const entries = Object.entries(weights || {}).filter(([, w]) => w > 0);
+  if (!entries.length) return R.pick(fallback);
+  const total = entries.reduce((a, [, w]) => a + w, 0);
+  let t = R.next() * total;
+  for (const [k, w] of entries) {
+    t -= w;
+    if (t <= 0) return k;
+  }
+  return entries[entries.length - 1][0];
+}
+
+function placeStack(R, picks, style) {
   const layers = [];
   const base = picks[0];
   const B = transform(base.pts, { x: 0, y: 0, scale: 1, rot: R.range(-0.12, 0.12), flip: R.chance(0.5) });
   layers.push({ cut: base, pts: B });
   const bb = bbox(B);
+  // Relative sizes: learned from the user's work when available (sizes of layers vs the biggest)
+  const learned = style?.scaleSets?.length ? R.pick(style.scaleSets) : null;
+  const spread = style?.overlap != null ? 0.35 + (1 - style.overlap) * 0.35 : 0.35; // more overlap → closer to centre
   for (let i = 1; i < picks.length; i++) {
-    const isAccent = i === picks.length - 1 && picks.length > 2 && R.chance(0.6);
-    // Layers overlap a lot, like pieces laid on top of each other; a small accent sits inside
-    const s = isAccent ? R.range(0.12, 0.25) : R.range(0.55, 0.95);
-    const x = bb.x + bb.w * R.range(isAccent ? 0.3 : 0.15, isAccent ? 0.7 : 0.85);
-    const y = bb.y + bb.h * R.range(isAccent ? 0.35 : 0.1, isAccent ? 0.85 : 0.9);
+    const accentChance = style?.accent ?? 0.6;
+    const isAccent = i === picks.length - 1 && picks.length > 2 && R.chance(accentChance);
+    let s = isAccent ? R.range(0.12, 0.25) : R.range(0.55, 0.95);
+    if (learned && learned[i] != null) s = Math.max(0.08, Math.min(1.1, learned[i] * R.range(0.85, 1.15)));
+    const lo = 0.5 - spread, hi = 0.5 + spread;
+    const x = bb.x + bb.w * R.range(isAccent ? 0.3 : lo, isAccent ? 0.7 : hi);
+    const y = bb.y + bb.h * R.range(isAccent ? 0.35 : lo, isAccent ? 0.85 : hi);
     layers.push({ cut: picks[i], pts: transform(picks[i].pts, { x, y, scale: s, rot: R.range(-0.15, 0.15), flip: R.chance(0.5) }) });
   }
   return layers;
@@ -181,9 +199,8 @@ function placeMirror(R, picks) {
   const one = transform(a.pts, { x: 0, y: 0, scale: 1, rot: R.range(-0.2, 0.2) });
   const b = bbox(one);
   const axis = b.x + b.w * R.range(0.85, 1.05); // touch or slightly overlap at the fold
-  const shifted = one;
   const mirrored = one.map(([x, y]) => [2 * axis - x, y]).reverse();
-  const layers = [{ cut: a, pts: shifted }, { cut: a, pts: mirrored, mirror: true }];
+  const layers = [{ cut: a, pts: one }, { cut: a, pts: mirrored, mirror: true }];
   if (picks[1]) {
     layers.push({ cut: picks[1], pts: transform(picks[1].pts, { x: axis, y: b.y + b.h * R.range(0.3, 0.7), scale: R.range(0.3, 0.55), rot: 0 }) });
   }
@@ -191,74 +208,106 @@ function placeMirror(R, picks) {
 }
 
 /**
+ * Colour the layers and fit them into a frame; returns a finished design.
+ * colors: 'paper' | [hex...] | { layers: [hex...], bg: hex|null }   (the last is a learned colour set)
+ */
+export function finishDesign(R, layers, bg, colors, meta = {}) {
+  let bgColor = '#F3EEE4';
+  if (colors && !Array.isArray(colors) && typeof colors === 'object' && colors.layers?.length) {
+    const set = colors.layers;
+    const start = colors.keepOrder ? 0 : R.int(0, set.length - 1);
+    layers = layers.map((l, i) => ({ ...l, color: set[(start + i) % set.length] }));
+    if (bg !== 'none') bgColor = colors.bg || null;
+  } else if (Array.isArray(colors) && colors.length) {
+    const pal = R.shuffle(colors);
+    bgColor = bg === 'none' ? null : pal[0];
+    const avail = bg === 'none' ? pal : pal.slice(1).length ? pal.slice(1) : pal;
+    layers = layers.map((l, i) => ({ ...l, color: avail[i % avail.length] }));
+  } else {
+    layers = layers.map((l) => ({ ...l, color: l.color || l.cut?.color || '#888888' }));
+    bgColor = null;
+  }
+  if (bg !== 'none' && !bgColor) {
+    // Cream paper unless a piece would disappear against it, then a dark ground
+    const minC = (c) => Math.min(...layers.map((l) => contrast(c, l.color)));
+    bgColor = minC('#F3EEE4') >= 1.5 ? '#F3EEE4' : minC('#E2D6C2') >= 1.5 ? '#E2D6C2' : R.pick(['#1F2421', '#2B3A55']);
+  }
+
+  const all = layers.flatMap((l) => l.pts);
+  const gb = bbox(all);
+  let W, H, margin;
+  if (bg === 'none') {
+    const s = 1 / Math.max(gb.w, gb.h);
+    W = gb.w * s;
+    H = gb.h * s;
+    margin = 0;
+  } else if (bg === 'square' || bg === 'circle') {
+    W = 1;
+    H = 1;
+    margin = bg === 'circle' ? 0.2 : 0.1;
+  } else {
+    const portrait = gb.h >= gb.w;
+    W = portrait ? 2 / 3 : 1;
+    H = portrait ? 1 : 2 / 3;
+    margin = 0.08;
+  }
+  const iw = W * (1 - 2 * margin), ih = H * (1 - 2 * margin);
+  const s = Math.min(iw / (gb.w || 1), ih / (gb.h || 1));
+  const ox = (W - gb.w * s) / 2 - gb.x * s;
+  const oy = (H - gb.h * s) / 2 - gb.y * s;
+  return {
+    id: `design_${uid()}`,
+    type: 'design',
+    ...meta,
+    background: { shape: bg, color: bg === 'none' ? null : bgColor },
+    W: r4(W),
+    H: r4(H),
+    layers: layers.map((l) => ({
+      color: l.color,
+      ...(l.cut?.id ? { cutId: l.cut.id } : {}),
+      pts: l.pts.map(([x, y]) => [r4(x * s + ox), r4(y * s + oy)]),
+    })),
+  };
+}
+
+/**
  * opts: { count, layout: 'stack'|'scatter'|'mirror'|'mix', background: 'none'|'square'|'rect'|'circle'|'mix',
- *         colors: 'paper' | [hex...], piecesMin, piecesMax, seed }
+ *         colors: 'paper' | 'learned' | [hex...], piecesMin, piecesMax, seed, style }
+ * style (from buildProfile): learned weights for layout/background/piece count/sizes/colours/cuts.
  */
 export function composeDesigns(cuts, opts = {}) {
-  const { count = 12, layout = 'mix', background = 'mix', colors = 'paper', piecesMin = 2, piecesMax = 3, seed = Date.now() } = opts;
+  const { count = 12, layout = 'mix', background = 'mix', colors = 'paper', piecesMin = 2, piecesMax = 3, seed = Date.now(), style = null } = opts;
   const R = rng(seed);
   const designs = [];
   if (!cuts.length) return designs;
+  const cutWeights = style?.cutWeights || {};
+  const pickCut = (exclude) => {
+    const pool = cuts.filter((c) => !exclude.has(c.id));
+    const from = pool.length ? pool : cuts;
+    const w = Object.fromEntries(from.map((c) => [c.id, 1 + (cutWeights[c.id] || 0)]));
+    const id = pickWeighted(R, w, from.map((c) => c.id));
+    return from.find((c) => c.id === id) || R.pick(from);
+  };
   for (let d = 0; d < count; d++) {
-    const lay = layout === 'mix' ? R.pick(['stack', 'stack', 'stack', 'scatter', 'mirror', 'mirror']) : layout;
-    const bg = background === 'mix' ? R.pick(BACKGROUNDS) : background;
-    const k = lay === 'mirror' ? R.int(1, 2) : Math.min(cuts.length * 2, R.int(piecesMin, Math.max(piecesMin, piecesMax)));
-    const picks = Array.from({ length: k }, (_, i) => (i < cuts.length ? R.shuffle(cuts)[i % cuts.length] : R.pick(cuts)));
-    let layers = lay === 'stack' ? placeStack(R, picks) : lay === 'scatter' ? placeScatter(R, picks) : placeMirror(R, picks);
-
-    // Colours: paper colours as cut, or drawn from a palette (adjacent layers differ, background contrasts)
-    let bgColor = '#F3EEE4';
-    if (Array.isArray(colors) && colors.length) {
-      const pal = R.shuffle(colors);
-      bgColor = bg === 'none' ? null : pal[0];
-      const avail = bg === 'none' ? pal : pal.slice(1).length ? pal.slice(1) : pal;
-      layers = layers.map((l, i) => ({ ...l, color: avail[i % avail.length] }));
-    } else {
-      layers = layers.map((l) => ({ ...l, color: l.cut.color }));
-      if (bg !== 'none') {
-        // Cream paper unless a piece would disappear against it, then a dark ground
-        const minC = (c) => Math.min(...layers.map((l) => contrast(c, l.color)));
-        bgColor = minC('#F3EEE4') >= 1.5 ? '#F3EEE4' : minC('#E2D6C2') >= 1.5 ? '#E2D6C2' : R.pick(['#1F2421', '#2B3A55']);
-      }
-    }
-
-    // Fit into the frame
-    const all = layers.flatMap((l) => l.pts);
-    const gb = bbox(all);
-    let W, H, margin;
-    if (bg === 'none') {
-      const s = 1 / Math.max(gb.w, gb.h);
-      W = gb.w * s;
-      H = gb.h * s;
-      margin = 0;
-    } else if (bg === 'square' || bg === 'circle') {
-      W = 1;
-      H = 1;
-      margin = bg === 'circle' ? 0.2 : 0.1;
-    } else {
-      const portrait = gb.h >= gb.w;
-      W = portrait ? 2 / 3 : 1;
-      H = portrait ? 1 : 2 / 3;
-      margin = 0.08;
-    }
-    const iw = W * (1 - 2 * margin), ih = H * (1 - 2 * margin);
-    const s = Math.min(iw / (gb.w || 1), ih / (gb.h || 1));
-    const ox = (W - gb.w * s) / 2 - gb.x * s;
-    const oy = (H - gb.h * s) / 2 - gb.y * s;
-    const placed = layers.map((l) => ({
-      color: l.color,
-      cutId: l.cut.id,
-      pts: l.pts.map(([x, y]) => [r4(x * s + ox), r4(y * s + oy)]),
-    }));
-    designs.push({
-      id: `design_${uid()}`,
-      type: 'design',
-      layout: lay,
-      background: { shape: bg, color: bgColor },
-      W: r4(W),
-      H: r4(H),
-      layers: placed,
+    const lay = layout === 'mix'
+      ? style ? pickWeighted(R, style.layouts, ['stack']) : R.pick(['stack', 'stack', 'stack', 'scatter', 'mirror', 'mirror'])
+      : layout;
+    const bg = background === 'mix' ? (style ? pickWeighted(R, style.backgrounds, BACKGROUNDS) : R.pick(BACKGROUNDS)) : background;
+    let k;
+    if (lay === 'mirror') k = R.int(1, 2);
+    else if (style?.pieceCounts?.length) k = Math.max(1, Math.min(piecesMax, R.pick(style.pieceCounts)));
+    else k = R.int(piecesMin, Math.max(piecesMin, piecesMax));
+    k = Math.min(k, cuts.length * 2);
+    const used = new Set();
+    const picks = Array.from({ length: k }, () => {
+      const c = pickCut(used);
+      used.add(c.id);
+      return c;
     });
+    const layers = lay === 'stack' ? placeStack(R, picks, style) : lay === 'scatter' ? placeScatter(R, picks) : placeMirror(R, picks);
+    let col = colors;
+    if (colors === 'learned') col = style?.colorSets?.length ? R.pick(style.colorSets) : 'paper';
+    designs.push(finishDesign(R, layers, bg, col, { layout: lay, learned: !!style }));
   }
   return designs;
 }
