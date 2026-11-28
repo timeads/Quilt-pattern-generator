@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { supabase, mergeLibraries, fetchRemote, pushRows } from './cloud.js';
 import {
   BookOpen,
   CheckCircle2,
@@ -14,6 +15,11 @@ import {
   Star,
   Save,
   Trash2,
+  Cloud,
+  CloudOff,
+  LogOut,
+  RefreshCw,
+  X,
 } from 'lucide-react';
 
 // ============================================================================
@@ -666,7 +672,7 @@ function loadLibrary() {
       .filter((r) => r && r.id && r.spec)
       .map((r) => {
         try {
-          return { id: r.id, spec: r.spec, favorite: !!r.favorite, constraints: r.constraints, thumbSvg: thumbFor(r.spec) };
+          return { id: r.id, spec: r.spec, favorite: !!r.favorite, constraints: r.constraints, updatedAt: r.updatedAt || 0, thumbSvg: thumbFor(r.spec) };
         } catch {
           return null;
         }
@@ -679,13 +685,32 @@ function loadLibrary() {
 
 function saveLibrary(library) {
   try {
-    const records = library.map(({ id, spec, favorite, constraints }) => ({ id, spec, favorite, constraints }));
+    const records = library.map(({ id, spec, favorite, constraints, updatedAt }) => ({ id, spec, favorite, constraints, updatedAt }));
     localStorage.setItem(LIBRARY_KEY, JSON.stringify({ version: 1, records }));
     return true;
   } catch {
     return false; // private mode or storage full: keep working in memory
   }
 }
+
+// Designs deleted on this device ({ id: deletedAtMs }), so the delete also reaches other devices
+const TOMBSTONES_KEY = 'prs.tombstones.v1';
+function loadTombstones() {
+  try {
+    const v = JSON.parse(localStorage.getItem(TOMBSTONES_KEY) || '{}');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+// Unique ids: two devices can both make "No. 1013" from the same seed
+const uid = () => Math.random().toString(36).slice(2, 8);
+
+// Cheap fingerprint of what sync cares about, to tell real changes from re-renders
+const syncSignature = (library, tombs) =>
+  library.map((r) => `${r.id}:${r.updatedAt || 0}:${r.favorite ? 1 : 0}`).sort().join('|') +
+  '#' + Object.keys(tombs).sort().map((k) => `${k}:${tombs[k]}`).join('|');
 
 const RUG_PRESETS = [
   { label: '24×36', w: 24, h: 36, shape: 'rect' },
@@ -1522,10 +1547,87 @@ export default function PatternRecipesStudio() {
   );
   const [storageOk, setStorageOk] = useState(true);
   const [lastTrashed, setLastTrashed] = useState(null); // { recs, at } for Undo
+  const [tombstones, setTombstones] = useState(loadTombstones);
 
   useEffect(() => {
     setStorageOk(saveLibrary(library));
   }, [library]);
+
+  useEffect(() => {
+    try { localStorage.setItem(TOMBSTONES_KEY, JSON.stringify(tombstones)); } catch { /* keep in memory */ }
+  }, [tombstones]);
+
+  // ---- Cloud sync (Supabase): sign in on each device and the gallery follows you ----
+  const [session, setSession] = useState(null);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [syncState, setSyncState] = useState({ status: 'idle', at: 0, error: '' });
+  const libraryRef = useRef(library);
+  const tombsRef = useRef(tombstones);
+  const syncedSigRef = useRef('');
+  const syncingRef = useRef(false);
+  const againRef = useRef(false);
+  libraryRef.current = library;
+  tombsRef.current = tombstones;
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => setSession(s));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  const syncNow = useCallback(async () => {
+    if (!session) return;
+    if (syncingRef.current) { againRef.current = true; return; }
+    syncingRef.current = true;
+    setSyncState((st) => ({ ...st, status: 'syncing', error: '' }));
+    try {
+      do {
+        againRef.current = false;
+        const remote = await fetchRemote();
+        const merged = mergeLibraries(libraryRef.current, tombsRef.current, remote);
+        if (merged.push.length) await pushRows(merged.push);
+        // Keep each design's thumbnail if we already drew it
+        const thumbs = new Map(libraryRef.current.map((r) => [r.id, r.thumbSvg]));
+        const lib = merged.library
+          .map((r) => ({ ...r, thumbSvg: thumbs.get(r.id) || thumbFor(r.spec) }))
+          .sort((a, b) => (b.spec.catalogNo || 0) - (a.spec.catalogNo || 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
+        const sig = syncSignature(lib, merged.tombstones);
+        if (sig !== syncSignature(libraryRef.current, tombsRef.current)) {
+          setLibrary(lib);
+          setTombstones(merged.tombstones);
+          setCatalogSeq((seq) => lib.reduce((m, r) => Math.max(m, (Number(r.spec.catalogNo) || 0) + 1), seq));
+        }
+        syncedSigRef.current = sig;
+      } while (againRef.current);
+      setSyncState({ status: 'ok', at: Date.now(), error: '' });
+    } catch (e) {
+      setSyncState((st) => ({ ...st, status: 'error', error: e?.message || String(e) }));
+    } finally {
+      syncingRef.current = false;
+    }
+  }, [session]);
+
+  // Sync when signed in, a little after each change, when the app comes back to the front, and every minute
+  useEffect(() => {
+    if (!session) return undefined;
+    syncNow();
+    const onFront = () => { if (document.visibilityState === 'visible') syncNow(); };
+    document.addEventListener('visibilitychange', onFront);
+    window.addEventListener('focus', onFront);
+    const iv = setInterval(onFront, 60000);
+    return () => {
+      document.removeEventListener('visibilitychange', onFront);
+      window.removeEventListener('focus', onFront);
+      clearInterval(iv);
+    };
+  }, [session, syncNow]);
+
+  useEffect(() => {
+    if (!session) return undefined;
+    if (syncSignature(library, tombstones) === syncedSigRef.current) return undefined;
+    const t = setTimeout(syncNow, 1200);
+    return () => clearTimeout(t);
+  }, [library, tombstones, session, syncNow]);
 
   useEffect(() => {
     if (!lastTrashed) return undefined;
@@ -1537,6 +1639,7 @@ export default function PatternRecipesStudio() {
     const index = library.findIndex((x) => x.id === rec.id);
     if (index < 0) return;
     setLibrary((prev) => prev.filter((x) => x.id !== rec.id));
+    setTombstones((t) => ({ ...t, [rec.id]: Date.now() }));
     if (activeId === rec.id) setActiveId(null);
     setLastTrashed({ recs: [{ rec, index }], at: Date.now() });
   };
@@ -1546,9 +1649,14 @@ export default function PatternRecipesStudio() {
     setLibrary((prev) => {
       const next = [...prev];
       for (const { rec, index } of [...lastTrashed.recs].sort((a, b) => a.index - b.index)) {
-        if (!next.some((x) => x.id === rec.id)) next.splice(Math.min(index, next.length), 0, rec);
+        if (!next.some((x) => x.id === rec.id)) next.splice(Math.min(index, next.length), 0, { ...rec, updatedAt: Date.now() });
       }
       return next;
+    });
+    setTombstones((t) => {
+      const n = { ...t };
+      for (const { rec } of lastTrashed.recs) delete n[rec.id];
+      return n;
     });
     setLastTrashed(null);
   };
@@ -1572,7 +1680,7 @@ export default function PatternRecipesStudio() {
     const useSub = opts.chaoticSub ?? chaoticSub;
     const block = buildBlock(rng.fork('blk'), useBlockId, useGrid, useSym);
     return {
-      id: `pat_${useSeed}_${catNo}`,
+      id: `pat_${useSeed}_${catNo}_${uid()}`,
       catalogNo: catNo,
       name: opts.name ?? (briefInput.trim() || generateName(rng.fork('name'))),
       seed: useSeed,
@@ -1724,6 +1832,7 @@ export default function PatternRecipesStudio() {
         constraints,
         favorite: false,
         thumbSvg: renderSvgString(spec, shapes, 'flat', false, false),
+        updatedAt: Date.now(),
       });
     }
     setLibrary((prev) => [...batch.reverse(), ...prev]);
@@ -1751,7 +1860,7 @@ export default function PatternRecipesStudio() {
       }
       const childSpec = {
         ...parentSpec,
-        id: `pat_${parentSpec.seed}_c${catNo}`,
+        id: `pat_${parentSpec.seed}_c${catNo}_${uid()}`,
         catalogNo: catNo,
         name: `${parentSpec.name} (Copy ${i + 1})`,
         seed: `${parentSpec.seed}:c${catNo}`,
@@ -1768,6 +1877,7 @@ export default function PatternRecipesStudio() {
         constraints,
         favorite: false,
         thumbSvg: renderSvgString(childSpec, shapes, 'flat', false, false),
+        updatedAt: Date.now(),
       });
     }
     setLibrary((prev) => [...copies.reverse(), ...prev]);
@@ -1820,6 +1930,20 @@ export default function PatternRecipesStudio() {
           </span>
         </div>
         {/* Phones: settings button in the header; tabs move to the bottom bar */}
+        <div className="md:hidden flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setAccountOpen(true)}
+          className="px-2.5 py-1.5 rounded border border-stone-300 bg-white text-stone-700"
+          aria-label={session ? 'Sync and account' : 'Sign in to sync'}
+          title={session ? 'Sync and account' : 'Sign in to sync'}
+        >
+          {session ? (
+            <Cloud className={`w-4 h-4 ${syncState.status === 'error' ? 'text-red-600' : syncState.status === 'syncing' ? 'animate-pulse' : 'text-emerald-700'}`} />
+          ) : (
+            <CloudOff className="w-4 h-4" />
+          )}
+        </button>
         <button
           type="button"
           onClick={() => setSettingsOpen(true)}
@@ -1828,7 +1952,20 @@ export default function PatternRecipesStudio() {
           <Sliders className="w-3.5 h-3.5" />
           <span>Settings</span>
         </button>
+        </div>
         <nav className="hidden md:flex items-center gap-1.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setAccountOpen(true)}
+            className="px-3 py-1.5 rounded flex items-center gap-1.5 border bg-white text-stone-700 border-stone-300 hover:bg-stone-100"
+          >
+            {session ? (
+              <Cloud className={`w-3.5 h-3.5 ${syncState.status === 'error' ? 'text-red-600' : syncState.status === 'syncing' ? 'animate-pulse' : 'text-emerald-700'}`} />
+            ) : (
+              <CloudOff className="w-3.5 h-3.5" />
+            )}
+            <span>{session ? (syncState.status === 'error' ? 'Sync problem' : 'Synced') : 'Sign in to sync'}</span>
+          </button>
           {[
             { id: 'studio', label: 'Studio', icon: Sliders },
             { id: 'gallery', label: `Gallery (${library.length})`, icon: Grid },
@@ -2398,7 +2535,7 @@ export default function PatternRecipesStudio() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setLibrary((prev) => prev.map((x) => (x.id === rec.id ? { ...x, favorite: !x.favorite } : x)));
+                              setLibrary((prev) => prev.map((x) => (x.id === rec.id ? { ...x, favorite: !x.favorite, updatedAt: Date.now() } : x)));
                             }}
                             className="p-1 text-amber-600"
                             title={rec.favorite ? 'Remove from favorites' : 'Add to favorites'}
@@ -2572,6 +2709,16 @@ export default function PatternRecipesStudio() {
         </main>
       </div>
 
+      {accountOpen && (
+        <AccountPanel
+          session={session}
+          syncState={syncState}
+          count={library.length}
+          onSync={syncNow}
+          onClose={() => setAccountOpen(false)}
+        />
+      )}
+
       {lastTrashed && (
         <div
           role="status"
@@ -2618,6 +2765,144 @@ export default function PatternRecipesStudio() {
           </button>
         ))}
       </nav>
+    </div>
+  );
+}
+
+
+// Sign in with an emailed one-time code (or the link in the same email). No passwords.
+function AccountPanel({ session, syncState, count, onSync, onClose }) {
+  const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
+  const [step, setStep] = useState('email');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const sendCode = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg('');
+    const { error } = await supabase.auth.signInWithOtp({
+      email: email.trim(),
+      options: { shouldCreateUser: true, emailRedirectTo: window.location.origin },
+    });
+    setBusy(false);
+    if (error) setMsg(error.message);
+    else setStep('code');
+  };
+
+  const verify = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg('');
+    const { error } = await supabase.auth.verifyOtp({ email: email.trim(), token: code.trim(), type: 'email' });
+    setBusy(false);
+    if (error) setMsg(error.message);
+    else onClose();
+  };
+
+  const when = syncState.at ? new Date(syncState.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-end md:items-center justify-center">
+      <div className="absolute inset-0 bg-black/40" onClick={onClose} aria-hidden="true" />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Sync and account"
+        className="relative w-full md:w-[400px] bg-[#FAF8F4] rounded-t-2xl md:rounded-xl shadow-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4 text-sm"
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="font-serif text-lg">{session ? 'Gallery sync' : 'Sync your gallery'}</h2>
+          <button type="button" onClick={onClose} className="p-1.5 rounded hover:bg-stone-200" aria-label="Close">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {session ? (
+          <div className="space-y-3">
+            <p className="text-stone-600">
+              Signed in as <span className="font-medium text-stone-900">{session.user.email}</span>. Your {count} design
+              {count === 1 ? '' : 's'} sync to every device where you sign in with this email.
+            </p>
+            <div className={`text-xs font-mono ${syncState.status === 'error' ? 'text-red-700' : 'text-stone-500'}`}>
+              {syncState.status === 'syncing'
+                ? 'Syncing…'
+                : syncState.status === 'error'
+                ? `Couldn't sync: ${syncState.error}`
+                : when
+                ? `Last synced ${when}`
+                : 'Not synced yet'}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={onSync}
+                disabled={syncState.status === 'syncing'}
+                className="flex-1 py-2 rounded bg-stone-900 text-white flex items-center justify-center gap-1.5 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${syncState.status === 'syncing' ? 'animate-spin' : ''}`} /> Sync now
+              </button>
+              <button
+                type="button"
+                onClick={async () => { await supabase.auth.signOut(); onClose(); }}
+                className="px-3 py-2 rounded border border-stone-300 bg-white flex items-center gap-1.5"
+              >
+                <LogOut className="w-4 h-4" /> Sign out
+              </button>
+            </div>
+            <p className="text-xs text-stone-500">Signing out keeps the designs on this device; they just stop syncing.</p>
+          </div>
+        ) : step === 'email' ? (
+          <form onSubmit={sendCode} className="space-y-3">
+            <p className="text-stone-600">
+              Sign in with your email and your gallery follows you to your phone, tablet and computer. No password: we email you a code.
+            </p>
+            <input
+              type="email"
+              required
+              autoComplete="email"
+              placeholder="you@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full border border-stone-300 bg-white rounded px-3 py-2"
+            />
+            <button type="submit" disabled={busy} className="w-full py-2 rounded bg-stone-900 text-white disabled:opacity-60">
+              {busy ? 'Sending…' : 'Email me a sign-in code'}
+            </button>
+            {msg && <p className="text-xs text-red-700">{msg}</p>}
+          </form>
+        ) : (
+          <form onSubmit={verify} className="space-y-3">
+            <p className="text-stone-600">
+              We sent an email to <span className="font-medium text-stone-900">{email}</span>. Enter the code from it, or tap the sign-in link in the email on this device.
+            </p>
+            <input
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9]{6,10}"
+              required
+              placeholder="Code"
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+              className="w-full border border-stone-300 bg-white rounded px-3 py-2 font-mono tracking-widest text-center"
+            />
+            <button type="submit" disabled={busy} className="w-full py-2 rounded bg-stone-900 text-white disabled:opacity-60">
+              {busy ? 'Checking…' : 'Sign in'}
+            </button>
+            {msg && <p className="text-xs text-red-700">{msg}</p>}
+            <button type="button" onClick={() => { setStep('email'); setCode(''); setMsg(''); }} className="text-xs underline text-stone-500">
+              Use a different email
+            </button>
+          </form>
+        )}
+      </div>
     </div>
   );
 }
