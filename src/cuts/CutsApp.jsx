@@ -561,7 +561,7 @@ function GenerateView({ cuts, palettes, profile, template, clearTemplate, design
               </div>
               <span className="text-stone-500">
                 {profile
-                  ? `${profile.references} reference${profile.references === 1 ? '' : 's'} + ${profile.saved} kept design${profile.saved === 1 ? '' : 's'}. ${learnedOn ? 'Layout, background, piece count, sizes, overlap, colours and favourite cuts follow your work.' : 'Ignoring your style.'}`
+                  ? `${profile.references} reference${profile.references === 1 ? '' : 's'} + ${profile.saved} kept design${profile.saved === 1 ? '' : 's'}. ${learnedOn ? 'Layout, background, piece count, sizes, overlap, how each cut is turned, colours and favourite cuts follow your work.' : 'Ignoring your style.'}`
                   : 'Add your own designs under My work, or keep some designs (♥), and the generator will learn your style.'}
               </span>
             </div>
@@ -735,12 +735,30 @@ function StyleSummary({ profile }) {
           <Bars data={profile.backgrounds} labels={BG_LABEL} />
         </div>
         <div className="space-y-1.5">
-          <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Pieces &amp; overlap</div>
+          <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Pieces, overlap &amp; orientation</div>
           <p className="text-stone-700">
             Usually {profile.typicalPieces ? (profile.typicalPieces[0] === profile.typicalPieces[1] ? profile.typicalPieces[0] : `${profile.typicalPieces[0]}–${profile.typicalPieces[1]}`) : '—'} pieces
             {profile.overlap != null ? `, overlapping ${profile.overlap > 0.6 ? 'heavily' : profile.overlap > 0.3 ? 'a fair amount' : 'a little'}` : ''}
             {profile.accent != null && profile.accent > 0.4 ? ', often with a small accent piece' : ''}.
           </p>
+          {(profile.uprightShare != null || profile.edgeOffsetDeg != null) && (
+            <p className="text-stone-700">
+              {profile.uprightShare != null &&
+                (profile.uprightShare >= 0.7
+                  ? 'Main pieces stand upright'
+                  : profile.uprightShare >= 0.4
+                  ? 'Main pieces are a mix of upright and turned'
+                  : 'Main pieces are usually turned or lying down')}
+              {profile.uprightShare != null && profile.edgeOffsetDeg != null ? '; ' : ''}
+              {profile.edgeOffsetDeg != null &&
+                (profile.edgeOffsetDeg <= 2
+                  ? 'straight edges kept square to the frame'
+                  : profile.edgeOffsetDeg <= 8
+                  ? `straight edges slightly off square (about ${profile.edgeOffsetDeg}°)`
+                  : `straight edges set at an angle (about ${profile.edgeOffsetDeg}°)`)}
+              . New designs turn each cut to match.
+            </p>
+          )}
           {favCuts > 0 && <p className="text-stone-500">{favCuts} cut{favCuts === 1 ? ' is' : 's are'} favoured because you keep designs that use them.</p>}
         </div>
         <div className="space-y-1.5">

@@ -6,6 +6,7 @@
 import {
   area, bbox, centroid, ellipse, halfPlane, intersection, difference, union, isSimple,
   morph, normalize, resample, simplify, transform, toPath, r4,
+  principalAxis, edgeAngle, rotate, wrapQuarter,
 } from './geometry.js';
 
 export function rng(seed) {
@@ -159,10 +160,49 @@ export function pickWeighted(R, weights, fallback) {
   return entries[entries.length - 1][0];
 }
 
+/**
+ * Turn a cut the way the user turns pieces in their own work:
+ *  - its main axis gets an angle sampled from theirs (e.g. tall pieces standing upright, or leaning ~10°)
+ *  - its straight edges are squared to the frame by the same small offset they cut with.
+ * orient: { axes: [radians from vertical], edges: [radians off square] } from the style profile.
+ */
+export function orientCut(R, pts, orient, role = 'big') {
+  let out = pts;
+  let turnedAxis = false;
+  const pool = (role === 'small' ? orient?.axesSmall : orient?.axesBig)?.length
+    ? (role === 'small' ? orient.axesSmall : orient.axesBig)
+    : orient?.axes;
+  if (pool?.length) {
+    const { fromVertical, elong } = principalAxis(out);
+    if (elong > 1.25) {
+      out = rotate(out, R.pick(pool) - fromVertical + (R.chance(0.5) ? Math.PI : 0));
+      turnedAxis = true;
+    }
+  }
+  if (orient?.edges?.length) {
+    const { offset, strength } = edgeAngle(out);
+    if (strength > 0.25) {
+      const corr = wrapQuarter(R.pick(orient.edges) - offset);
+      // after setting the axis only nudge; otherwise square it up fully (cuts lie at any angle on the mat)
+      if (!turnedAxis || Math.abs(corr) < 0.35) out = rotate(out, corr);
+    }
+  }
+  return out;
+}
+
+// Pose for one cut: learned orientation when there's a style, otherwise a little random tilt
+function poseCut(R, cut, style, freeRot, allowFlip = true, role = 'big') {
+  const flip = allowFlip && R.chance(0.5);
+  if (!style?.orient) return { pts: cut.pts, rot: R.range(-freeRot, freeRot), flip };
+  const base = flip ? cut.pts.map(([x, y]) => [-x, y]) : cut.pts;
+  return { pts: orientCut(R, base, style.orient, role), rot: R.range(-0.015, 0.015), flip: false };
+}
+
 function placeStack(R, picks, style) {
   const layers = [];
   const base = picks[0];
-  const B = transform(base.pts, { x: 0, y: 0, scale: 1, rot: R.range(-0.12, 0.12), flip: R.chance(0.5) });
+  const P0 = poseCut(R, base, style, 0.12);
+  const B = transform(P0.pts, { x: 0, y: 0, scale: 1, rot: P0.rot, flip: P0.flip });
   layers.push({ cut: base, pts: B });
   const bb = bbox(B);
   // Relative sizes: learned from the user's work when available (sizes of layers vs the biggest)
@@ -176,12 +216,13 @@ function placeStack(R, picks, style) {
     const lo = 0.5 - spread, hi = 0.5 + spread;
     const x = bb.x + bb.w * R.range(isAccent ? 0.3 : lo, isAccent ? 0.7 : hi);
     const y = bb.y + bb.h * R.range(isAccent ? 0.35 : lo, isAccent ? 0.85 : hi);
-    layers.push({ cut: picks[i], pts: transform(picks[i].pts, { x, y, scale: s, rot: R.range(-0.15, 0.15), flip: R.chance(0.5) }) });
+    const P = poseCut(R, picks[i], style, 0.15, true, isAccent || s < 0.45 ? 'small' : 'big');
+    layers.push({ cut: picks[i], pts: transform(P.pts, { x, y, scale: s, rot: P.rot, flip: P.flip }) });
   }
   return layers;
 }
 
-function placeScatter(R, picks) {
+function placeScatter(R, picks, style) {
   const layers = [];
   const cols = Math.ceil(Math.sqrt(picks.length));
   const order = R.shuffle(picks.map((_, i) => i));
@@ -189,20 +230,23 @@ function placeScatter(R, picks) {
     const cell = order[k];
     const cx = (cell % cols) + 0.5 + R.range(-0.15, 0.15);
     const cy = Math.floor(cell / cols) + 0.5 + R.range(-0.15, 0.15);
-    layers.push({ cut, pts: transform(cut.pts, { x: cx, y: cy, scale: R.range(0.6, 0.85), rot: R.range(-0.35, 0.35), flip: R.chance(0.5) }) });
+    const P = poseCut(R, cut, style, 0.35);
+    layers.push({ cut, pts: transform(P.pts, { x: cx, y: cy, scale: R.range(0.6, 0.85), rot: P.rot, flip: P.flip }) });
   });
   return layers;
 }
 
-function placeMirror(R, picks) {
+function placeMirror(R, picks, style) {
   const a = picks[0];
-  const one = transform(a.pts, { x: 0, y: 0, scale: 1, rot: R.range(-0.2, 0.2) });
+  const P = poseCut(R, a, style, 0.2, false);
+  const one = transform(P.pts, { x: 0, y: 0, scale: 1, rot: P.rot });
   const b = bbox(one);
   const axis = b.x + b.w * R.range(0.85, 1.05); // touch or slightly overlap at the fold
   const mirrored = one.map(([x, y]) => [2 * axis - x, y]).reverse();
   const layers = [{ cut: a, pts: one }, { cut: a, pts: mirrored, mirror: true }];
   if (picks[1]) {
-    layers.push({ cut: picks[1], pts: transform(picks[1].pts, { x: axis, y: b.y + b.h * R.range(0.3, 0.7), scale: R.range(0.3, 0.55), rot: 0 }) });
+    const P1 = poseCut(R, picks[1], style, 0, false, 'small');
+    layers.push({ cut: picks[1], pts: transform(P1.pts, { x: axis, y: b.y + b.h * R.range(0.3, 0.7), scale: R.range(0.3, 0.55), rot: 0 }) });
   }
   return layers;
 }
@@ -304,7 +348,7 @@ export function composeDesigns(cuts, opts = {}) {
       used.add(c.id);
       return c;
     });
-    const layers = lay === 'stack' ? placeStack(R, picks, style) : lay === 'scatter' ? placeScatter(R, picks) : placeMirror(R, picks);
+    const layers = lay === 'stack' ? placeStack(R, picks, style) : lay === 'scatter' ? placeScatter(R, picks, style) : placeMirror(R, picks, style);
     let col = colors;
     if (colors === 'learned') col = style?.colorSets?.length ? R.pick(style.colorSets) : 'paper';
     designs.push(finishDesign(R, layers, bg, col, { layout: lay, learned: !!style }));

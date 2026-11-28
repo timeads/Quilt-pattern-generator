@@ -243,3 +243,73 @@ export function halfPlane([px, py], angle, size = 100) {
   const b = [px + dx * size, py + dy * size];
   return [a, b, [b[0] + nx * size, b[1] + ny * size], [a[0] + nx * size, a[1] + ny * size]];
 }
+
+// ---- orientation ------------------------------------------------------------------
+const wrapHalf = (a) => {
+  // wrap to (-π/2, π/2]: an axis has no direction
+  while (a <= -Math.PI / 2) a += Math.PI;
+  while (a > Math.PI / 2) a -= Math.PI;
+  return a;
+};
+const wrapQuarter = (a) => {
+  // wrap to [-π/4, π/4): straight edges repeat every 90°
+  while (a < -Math.PI / 4) a += Math.PI / 2;
+  while (a >= Math.PI / 4) a -= Math.PI / 2;
+  return a;
+};
+
+/** Main axis of a shape: angle from vertical (radians, + = leaning clockwise in y-down coords) and elongation. */
+export function principalAxis(pts) {
+  const ring = resample(pts, 128);
+  let mx = 0, my = 0;
+  for (const [x, y] of ring) { mx += x; my += y; }
+  mx /= ring.length;
+  my /= ring.length;
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const [x, y] of ring) {
+    const dx = x - mx, dy = y - my;
+    sxx += dx * dx;
+    syy += dy * dy;
+    sxy += dx * dy;
+  }
+  const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy); // major axis angle from +x
+  const tr = sxx + syy;
+  const det = sxx * syy - sxy * sxy;
+  const disc = Math.sqrt(Math.max(0, (tr * tr) / 4 - det));
+  const l1 = tr / 2 + disc, l2 = Math.max(1e-12, tr / 2 - disc);
+  return { fromVertical: wrapHalf(theta - Math.PI / 2), elong: Math.sqrt(l1 / l2) };
+}
+
+/** How the straight edges sit: dominant edge direction relative to the frame (radians in [-π/4, π/4)) and how much of the outline follows it (0–1). */
+export function edgeAngle(pts) {
+  const bins = new Float64Array(90);
+  let total = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[(i + 1) % pts.length];
+    const len = Math.hypot(x1 - x0, y1 - y0);
+    if (!len) continue;
+    const a = wrapQuarter(Math.atan2(y1 - y0, x1 - x0));
+    bins[(Math.floor(((a + Math.PI / 4) / (Math.PI / 2)) * 90) + 90) % 90] += len;
+    total += len;
+  }
+  if (!total) return { offset: 0, strength: 0 };
+  let best = 0, bestV = -1;
+  for (let i = 0; i < 90; i++) {
+    const v = bins[(i + 89) % 90] + bins[i] + bins[(i + 1) % 90] + bins[(i + 2) % 90] + bins[(i + 88) % 90];
+    if (v > bestV) { bestV = v; best = i; }
+  }
+  return { offset: ((best + 0.5) / 90) * (Math.PI / 2) - Math.PI / 4, strength: bestV / total };
+}
+
+export function rotate(pts, rad) {
+  if (!rad) return pts;
+  const [cx, cy] = centroid(pts);
+  const c = Math.cos(rad), s = Math.sin(rad);
+  return pts.map(([x, y]) => {
+    const dx = x - cx, dy = y - cy;
+    return [cx + dx * c - dy * s, cy + dx * s + dy * c];
+  });
+}
+
+export { wrapHalf, wrapQuarter };
