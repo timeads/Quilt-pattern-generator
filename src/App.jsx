@@ -1,0 +1,2038 @@
+import React, { useMemo, useState } from 'react';
+import {
+  BookOpen,
+  CheckCircle2,
+  AlertTriangle,
+  Download,
+  FlipHorizontal2,
+  GitBranch,
+  Grid,
+  Layers,
+  Shuffle,
+  Sliders,
+  Sparkles,
+  Star,
+} from 'lucide-react';
+
+// ============================================================================
+// 1. DETERMINISTIC RNG (FNV-1a + mulberry32 — zero Math.random anywhere)
+// ============================================================================
+function hashSeed(str) {
+  let h = 0x811c9dc5;
+  const s = String(str);
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+function createRng(seed) {
+  const base = typeof seed === 'number' ? seed >>> 0 : hashSeed(seed);
+  let state = base || 0x6d2b79f5;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return {
+    next,
+    int: (min, max) => min + Math.floor(next() * (max - min + 1)),
+    float: (min, max) => min + next() * (max - min),
+    pick: (arr) => arr[Math.floor(next() * arr.length)],
+    chance: (p) => next() < p,
+    fork: (label) => createRng(`${base}:${label}`),
+  };
+}
+
+// ============================================================================
+// 2. PLANAR GEOMETRY IR & CLIPPING HELPERS (in rug inches)
+// ============================================================================
+function round(n, decimals = 4) {
+  const f = 10 ** decimals;
+  const r = Math.round(n * f) / f;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+function closeRing(ring, decimals = 4) {
+  if (!ring || ring.length === 0) return [];
+  const out = ring.map(([x, y]) => [round(x, decimals), round(y, decimals)]);
+  const first = out[0];
+  const last = out[out.length - 1];
+  if (first[0] !== last[0] || first[1] !== last[1]) {
+    out.push([first[0], first[1]]);
+  }
+  return out;
+}
+
+function ringArea(ring) {
+  if (!ring || ring.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    sum += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+  }
+  return Math.abs(sum) / 2;
+}
+
+function ringPerimeter(ring) {
+  if (!ring || ring.length < 2) return 0;
+  let len = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    len += Math.hypot(ring[i + 1][0] - ring[i][0], ring[i + 1][1] - ring[i][1]);
+  }
+  return len;
+}
+
+function shapeArea(shape) {
+  if (!shape.rings.length) return 0;
+  let a = ringArea(shape.rings[0]);
+  for (let i = 1; i < shape.rings.length; i++) a -= ringArea(shape.rings[i]);
+  return Math.max(0, a);
+}
+
+function hydraulicWidth(shape) {
+  const p = shape.rings.reduce((acc, r) => acc + ringPerimeter(r), 0);
+  if (p < 1e-6) return 0;
+  return (2 * shapeArea(shape)) / p;
+}
+
+function ringCentroid(ring) {
+  const n = Math.max(1, ring.length - 1);
+  let sx = 0;
+  let sy = 0;
+  for (let i = 0; i < n; i++) {
+    sx += ring[i][0];
+    sy += ring[i][1];
+  }
+  return [round(sx / n, 3), round(sy / n, 3)];
+}
+
+function sampleArc(cx, cy, rx, ry, startRad, endRad, segments = 16) {
+  const pts = [];
+  for (let i = 0; i <= segments; i++) {
+    const t = startRad + ((endRad - startRad) * i) / segments;
+    pts.push([cx + rx * Math.cos(t), cy + ry * Math.sin(t)]);
+  }
+  return pts;
+}
+
+function transformUnitPoint([x, y], rotation, flipX = false) {
+  const px = flipX ? 1 - x : x;
+  const py = y;
+  switch (rotation) {
+    case 90:
+      return [1 - py, px];
+    case 180:
+      return [1 - px, 1 - py];
+    case 270:
+      return [py, 1 - px];
+    default:
+      return [px, py];
+  }
+}
+
+function mapRingToRect(ring, x, y, w, h) {
+  return closeRing(ring.map(([ux, uy]) => [x + ux * w, y + uy * h]));
+}
+
+// Sutherland-Hodgman convex polygon clipping (handles rect, oval, round, Voronoi half-planes)
+function clipPolygonHalfPlane(pts, ax, ay, bx, by) {
+  if (!pts || pts.length < 3) return [];
+  const open =
+    pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]
+      ? pts.slice(0, -1)
+      : pts;
+  const isInside = (p) => (bx - ax) * (p[1] - ay) - (by - ay) * (p[0] - ax) >= -1e-7;
+  const intersect = (p1, p2) => {
+    const dx1 = bx - ax;
+    const dy1 = by - ay;
+    const dx2 = p2[0] - p1[0];
+    const dy2 = p2[1] - p1[1];
+    const denom = dx1 * dy2 - dy1 * dx2;
+    if (Math.abs(denom) < 1e-9) return p2;
+    const t = ((p1[0] - ax) * dy1 - (p1[1] - ay) * dx1) / -denom;
+    return [p1[0] + t * dx2, p1[1] + t * dy2];
+  };
+  const out = [];
+  for (let i = 0; i < open.length; i++) {
+    const cur = open[i];
+    const prev = open[(i + open.length - 1) % open.length];
+    const curIn = isInside(cur);
+    const prevIn = isInside(prev);
+    if (curIn) {
+      if (!prevIn) out.push(intersect(prev, cur));
+      out.push(cur);
+    } else if (prevIn) {
+      out.push(intersect(prev, cur));
+    }
+  }
+  return out.length >= 3 ? closeRing(out) : [];
+}
+
+function clipRingToConvexPolygon(subject, clipPoly) {
+  let out = subject;
+  for (let i = 0; i < clipPoly.length - 1; i++) {
+    const [ax, ay] = clipPoly[i];
+    const [bx, by] = clipPoly[i + 1];
+    out = clipPolygonHalfPlane(out, ax, ay, bx, by);
+    if (out.length < 4) return [];
+  }
+  return out;
+}
+
+function buildRugOutline(w, h, shape) {
+  if (shape === 'rect' || shape === 'runner') {
+    return closeRing([[0, 0], [w, 0], [w, h], [0, h]]);
+  }
+  const rx = w / 2;
+  const ry = shape === 'round' ? Math.min(w, h) / 2 : h / 2;
+  return closeRing(sampleArc(w / 2, h / 2, rx, ry, 0, Math.PI * 2, 72));
+}
+
+function clipShapesToRug(shapes, w, h, shape) {
+  const outline = buildRugOutline(w, h, shape);
+  const out = [];
+  let seq = 0;
+  for (const s of shapes) {
+    const clipped = clipRingToConvexPolygon(s.rings[0], outline);
+    if (clipped.length >= 4 && ringArea(clipped) > 0.05) {
+      out.push({ id: `${s.id}_c${seq++}`, role: s.role, rings: [clipped] });
+    }
+  }
+  return out;
+}
+
+// ============================================================================
+// 3. DATA: 16 UNITS, 14 TRADITIONAL BLOCKS, PALETTES, CATALOG WORDS
+// ============================================================================
+const mkPoly = (pts, slot) => ({ ring: closeRing(pts), slot });
+
+const UNITS = {
+  square: { slots: 1, build: () => [mkPoly([[0, 0], [1, 0], [1, 1], [0, 1]], 0)] },
+  'rect-half': {
+    slots: 2,
+    build: () => [
+      mkPoly([[0, 0], [0.5, 0], [0.5, 1], [0, 1]], 0),
+      mkPoly([[0.5, 0], [1, 0], [1, 1], [0.5, 1]], 1),
+    ],
+  },
+  hst: {
+    slots: 2,
+    build: () => [
+      mkPoly([[0, 0], [1, 0], [0, 1]], 0),
+      mkPoly([[1, 0], [1, 1], [0, 1]], 1),
+    ],
+  },
+  qst: {
+    slots: 4,
+    build: () => [
+      mkPoly([[0, 0], [1, 0], [0.5, 0.5]], 0),
+      mkPoly([[1, 0], [1, 1], [0.5, 0.5]], 1),
+      mkPoly([[1, 1], [0, 1], [0.5, 0.5]], 2),
+      mkPoly([[0, 1], [0, 0], [0.5, 0.5]], 3),
+    ],
+  },
+  'flying-geese': {
+    slots: 2,
+    build: () => [
+      mkPoly([[0, 1], [0.5, 0], [1, 1]], 0),
+      mkPoly([[0, 0], [0.5, 0], [0, 1]], 1),
+      mkPoly([[0.5, 0], [1, 0], [1, 1]], 1),
+    ],
+  },
+  'square-in-square': {
+    slots: 2,
+    build: () => [
+      mkPoly([[0.5, 0], [1, 0.5], [0.5, 1], [0, 0.5]], 0),
+      mkPoly([[0, 0], [0.5, 0], [0, 0.5]], 1),
+      mkPoly([[0.5, 0], [1, 0], [1, 0.5]], 1),
+      mkPoly([[1, 0.5], [1, 1], [0.5, 1]], 1),
+      mkPoly([[0, 0.5], [0.5, 1], [0, 1]], 1),
+    ],
+  },
+  snowball: {
+    slots: 2,
+    build: () => {
+      const c = 0.25;
+      return [
+        mkPoly([[c, 0], [1 - c, 0], [1, c], [1, 1 - c], [1 - c, 1], [c, 1], [0, 1 - c], [0, c]], 0),
+        mkPoly([[0, 0], [c, 0], [0, c]], 1),
+        mkPoly([[1 - c, 0], [1, 0], [1, c]], 1),
+        mkPoly([[1, 1 - c], [1, 1], [1 - c, 1]], 1),
+        mkPoly([[0, 1 - c], [c, 1], [0, 1]], 1),
+      ];
+    },
+  },
+  'drunkards-path': {
+    slots: 2,
+    build: () => {
+      const r = 0.65;
+      const arc = sampleArc(0, 0, r, r, 0, Math.PI / 2, 12);
+      return [
+        mkPoly([[0, 0], ...arc], 0),
+        mkPoly([...arc.slice().reverse(), [1, 0], [1, 1], [0, 1]], 1),
+      ];
+    },
+  },
+  'quarter-circle-fan': {
+    slots: 3,
+    build: () => {
+      const a1 = sampleArc(0, 0, 0.4, 0.4, 0, Math.PI / 2, 10);
+      const a2 = sampleArc(0, 0, 0.8, 0.8, 0, Math.PI / 2, 12);
+      return [
+        mkPoly([[0, 0], ...a1], 0),
+        mkPoly([...a1, ...a2.slice().reverse()], 1),
+        mkPoly([...a2, [0, 1], [1, 1], [1, 0]], 2),
+      ];
+    },
+  },
+  diamond: {
+    slots: 2,
+    build: () => [
+      mkPoly([[0.5, 0], [0.85, 0.5], [0.5, 1], [0.15, 0.5]], 0),
+      mkPoly([[0, 0], [0.5, 0], [0.15, 0.5], [0, 0.5]], 1),
+      mkPoly([[0.5, 0], [1, 0], [1, 0.5], [0.85, 0.5]], 1),
+      mkPoly([[0.85, 0.5], [1, 0.5], [1, 1], [0.5, 1]], 1),
+      mkPoly([[0, 0.5], [0.15, 0.5], [0.5, 1], [0, 1]], 1),
+    ],
+  },
+  kite: {
+    slots: 2,
+    build: () => [
+      mkPoly([[0, 0], [0.7, 0.3], [1, 1], [0.3, 0.7]], 0),
+      mkPoly([[0, 0], [1, 0], [1, 1], [0.7, 0.3]], 1),
+      mkPoly([[0, 0], [0.3, 0.7], [1, 1], [0, 1]], 1),
+    ],
+  },
+  'strip-n': {
+    slots: 2,
+    build: (n = 3) => {
+      const k = Math.max(2, Math.min(5, n));
+      const w = 1 / k;
+      return Array.from({ length: k }, (_, i) =>
+        mkPoly([[i * w, 0], [(i + 1) * w, 0], [(i + 1) * w, 1], [i * w, 1]], i % 2)
+      );
+    },
+  },
+  'log-cabin-n': {
+    slots: 3,
+    build: (rounds = 2) => {
+      const s = 1 / (2 * rounds + 1);
+      const c0 = rounds * s;
+      const c1 = (rounds + 1) * s;
+      const out = [mkPoly([[c0, c0], [c1, c0], [c1, c1], [c0, c1]], 2)];
+      for (let r = 1; r <= rounds; r++) {
+        const lo = (rounds - r) * s;
+        const hi = (rounds + r + 1) * s;
+        const inLo = lo + s;
+        const inHi = hi - s;
+        out.push(mkPoly([[lo, lo], [inHi, lo], [inHi, inLo], [lo, inLo]], 0));
+        out.push(mkPoly([[inHi, lo], [hi, lo], [hi, inHi], [inHi, inHi]], 0));
+        out.push(mkPoly([[inLo, inHi], [hi, inHi], [hi, hi], [inLo, hi]], 1));
+        out.push(mkPoly([[lo, inLo], [inLo, inLo], [inLo, hi], [lo, hi]], 1));
+      }
+      return out;
+    },
+  },
+  'courthouse-steps': {
+    slots: 3,
+    build: (rounds = 2) => {
+      const s = 1 / (2 * rounds + 1);
+      const c0 = rounds * s;
+      const c1 = (rounds + 1) * s;
+      const out = [mkPoly([[c0, c0], [c1, c0], [c1, c1], [c0, c1]], 2)];
+      for (let r = 1; r <= rounds; r++) {
+        const lo = (rounds - r) * s;
+        const hi = (rounds + r + 1) * s;
+        const inLo = lo + s;
+        const inHi = hi - s;
+        out.push(mkPoly([[inLo, lo], [inHi, lo], [inHi, inLo], [inLo, inLo]], 0));
+        out.push(mkPoly([[inLo, inHi], [inHi, inHi], [inHi, hi], [inLo, hi]], 0));
+        out.push(mkPoly([[lo, lo], [inLo, lo], [inLo, hi], [lo, hi]], 1));
+        out.push(mkPoly([[inHi, lo], [hi, lo], [hi, hi], [inHi, hi]], 1));
+      }
+      return out;
+    },
+  },
+  hexagon: {
+    slots: 2,
+    build: () => [
+      mkPoly([[0.25, 0], [0.75, 0], [1, 0.5], [0.75, 1], [0.25, 1], [0, 0.5]], 0),
+      mkPoly([[0, 0], [0.25, 0], [0, 0.5]], 1),
+      mkPoly([[0.75, 0], [1, 0], [1, 0.5]], 1),
+      mkPoly([[1, 0.5], [1, 1], [0.75, 1]], 1),
+      mkPoly([[0, 0.5], [0.25, 1], [0, 1]], 1),
+    ],
+  },
+  'octagon-corner': {
+    slots: 2,
+    build: () => {
+      const k = 0.2929;
+      return [
+        mkPoly([[k, 0], [1 - k, 0], [1, k], [1, 1 - k], [1 - k, 1], [k, 1], [0, 1 - k], [0, k]], 0),
+        mkPoly([[0, 0], [k, 0], [0, k]], 1),
+        mkPoly([[1 - k, 0], [1, 0], [1, k]], 1),
+        mkPoly([[1, 1 - k], [1, 1], [1 - k, 1]], 1),
+        mkPoly([[0, 1 - k], [k, 1], [0, 1]], 1),
+      ];
+    },
+  },
+};
+
+const ALL_UNIT_IDS = Object.keys(UNITS);
+
+const TRADITIONAL_BLOCKS = {
+  'procedural': { name: 'Procedural Grammar (Seeded)', grid: 3, symmetry: 'D4', pattern: null },
+  'olympia': {
+    name: 'Olympia (1894 Clipping)',
+    grid: 3,
+    symmetry: 'D4',
+    pattern: [
+      ['hst', 0, ['dark', 'light']], ['square', 0, ['medium']], ['hst', 90, ['dark', 'light']],
+      ['square', 0, ['medium']], ['square', 0, ['light']], ['square', 0, ['medium']],
+      ['hst', 270, ['dark', 'light']], ['square', 0, ['medium']], ['hst', 180, ['dark', 'light']],
+    ],
+  },
+  'uncle-sams-favorite': {
+    name: "Uncle Sam's Favorite (1894)",
+    grid: 3,
+    symmetry: 'D4',
+    pattern: [
+      ['hst', 0, ['dark', 'light']], ['square', 0, ['medium']], ['hst', 90, ['dark', 'light']],
+      ['square', 0, ['medium']], ['square', 0, ['medium']], ['square', 0, ['medium']],
+      ['hst', 270, ['dark', 'light']], ['square', 0, ['medium']], ['hst', 180, ['dark', 'light']],
+    ],
+  },
+  'shoofly': {
+    name: 'Shoofly (3×3)',
+    grid: 3,
+    symmetry: 'D4',
+    pattern: [
+      ['hst', 0, ['dark', 'light']], ['square', 0, ['light']], ['hst', 90, ['dark', 'light']],
+      ['square', 0, ['light']], ['square', 0, ['dark']], ['square', 0, ['light']],
+      ['hst', 270, ['dark', 'light']], ['square', 0, ['light']], ['hst', 180, ['dark', 'light']],
+    ],
+  },
+  'churn-dash': {
+    name: 'Churn Dash (3×3)',
+    grid: 3,
+    symmetry: 'D4',
+    pattern: [
+      ['hst', 0, ['dark', 'light']], ['rect-half', 90, ['dark', 'light']], ['hst', 90, ['dark', 'light']],
+      ['rect-half', 0, ['dark', 'light']], ['square', 0, ['medium']], ['rect-half', 180, ['dark', 'light']],
+      ['hst', 270, ['dark', 'light']], ['rect-half', 270, ['dark', 'light']], ['hst', 180, ['dark', 'light']],
+    ],
+  },
+  'ohio-star': {
+    name: 'Ohio Star (3×3)',
+    grid: 3,
+    symmetry: 'D4',
+    pattern: [
+      ['square', 0, ['light']], ['qst', 0, ['light', 'dark', 'medium', 'dark']], ['square', 0, ['light']],
+      ['qst', 270, ['light', 'dark', 'medium', 'dark']], ['square', 0, ['medium']], ['qst', 90, ['light', 'dark', 'medium', 'dark']],
+      ['square', 0, ['light']], ['qst', 180, ['light', 'dark', 'medium', 'dark']], ['square', 0, ['light']],
+    ],
+  },
+  'sawtooth-star': {
+    name: 'Sawtooth Star (4×4)',
+    grid: 4,
+    symmetry: 'D4',
+    pattern: [
+      ['square', 0, ['light']], ['flying-geese', 0, ['dark', 'light']], ['flying-geese', 0, ['dark', 'light']], ['square', 0, ['light']],
+      ['flying-geese', 270, ['dark', 'light']], ['square', 0, ['medium']], ['square', 0, ['medium']], ['flying-geese', 90, ['dark', 'light']],
+      ['flying-geese', 270, ['dark', 'light']], ['square', 0, ['medium']], ['square', 0, ['medium']], ['flying-geese', 90, ['dark', 'light']],
+      ['square', 0, ['light']], ['flying-geese', 180, ['dark', 'light']], ['flying-geese', 180, ['dark', 'light']], ['square', 0, ['light']],
+    ],
+  },
+  'nine-patch': {
+    name: 'Nine-Patch (3×3)',
+    grid: 3,
+    symmetry: 'D4',
+    pattern: [
+      ['square', 0, ['dark']], ['square', 0, ['light']], ['square', 0, ['dark']],
+      ['square', 0, ['light']], ['square', 0, ['medium']], ['square', 0, ['light']],
+      ['square', 0, ['dark']], ['square', 0, ['light']], ['square', 0, ['dark']],
+    ],
+  },
+  'pinwheel': {
+    name: 'Pinwheel (2×2)',
+    grid: 2,
+    symmetry: 'C4',
+    pattern: [
+      ['hst', 0, ['dark', 'light']], ['hst', 90, ['dark', 'light']],
+      ['hst', 270, ['dark', 'light']], ['hst', 180, ['dark', 'light']],
+    ],
+  },
+  'drunkards-path': {
+    name: "Drunkard's Path (2×2)",
+    grid: 2,
+    symmetry: 'C4',
+    pattern: [
+      ['drunkards-path', 0, ['dark', 'light']], ['drunkards-path', 90, ['dark', 'light']],
+      ['drunkards-path', 270, ['dark', 'light']], ['drunkards-path', 180, ['dark', 'light']],
+    ],
+  },
+  'log-cabin': {
+    name: 'Log Cabin (2×2)',
+    grid: 2,
+    symmetry: 'none',
+    pattern: [
+      ['log-cabin-n', 0, ['light', 'dark', 'accent'], 2], ['log-cabin-n', 0, ['light', 'dark', 'accent'], 2],
+      ['log-cabin-n', 0, ['light', 'dark', 'accent'], 2], ['log-cabin-n', 0, ['light', 'dark', 'accent'], 2],
+    ],
+  },
+  'courthouse-steps': {
+    name: 'Courthouse Steps (2×2)',
+    grid: 2,
+    symmetry: 'D4',
+    pattern: [
+      ['courthouse-steps', 0, ['light', 'dark', 'accent'], 2], ['courthouse-steps', 0, ['light', 'dark', 'accent'], 2],
+      ['courthouse-steps', 0, ['light', 'dark', 'accent'], 2], ['courthouse-steps', 0, ['light', 'dark', 'accent'], 2],
+    ],
+  },
+  'jacobs-ladder': {
+    name: "Jacob's Ladder (3×3)",
+    grid: 3,
+    symmetry: 'C2',
+    pattern: [
+      ['square', 0, ['dark']], ['hst', 0, ['dark', 'light']], ['square', 0, ['light']],
+      ['hst', 0, ['dark', 'light']], ['square', 0, ['dark']], ['hst', 180, ['dark', 'light']],
+      ['square', 0, ['light']], ['hst', 180, ['dark', 'light']], ['square', 0, ['dark']],
+    ],
+  },
+  'maltese-cross': {
+    name: 'Maltese Cross (3×3)',
+    grid: 3,
+    symmetry: 'D4',
+    pattern: [
+      ['square', 0, ['light']], ['flying-geese', 180, ['dark', 'light']], ['square', 0, ['light']],
+      ['flying-geese', 90, ['dark', 'light']], ['square-in-square', 0, ['medium', 'dark']], ['flying-geese', 270, ['dark', 'light']],
+      ['square', 0, ['light']], ['flying-geese', 0, ['dark', 'light']], ['square', 0, ['light']],
+    ],
+  },
+  'double-x': {
+    name: 'Double X (3×3)',
+    grid: 3,
+    symmetry: 'D4',
+    pattern: [
+      ['hst', 180, ['dark', 'light']], ['hst', 0, ['medium', 'light']], ['hst', 270, ['dark', 'light']],
+      ['hst', 90, ['medium', 'light']], ['square-in-square', 0, ['dark', 'light']], ['hst', 270, ['medium', 'light']],
+      ['hst', 90, ['dark', 'light']], ['hst', 180, ['medium', 'light']], ['hst', 0, ['dark', 'light']],
+    ],
+  },
+};
+
+const PALETTES = [
+  {
+    id: 'diamond-dyes',
+    name: 'Diamond Dyes (Approx.)',
+    roles: { dark: '#1E222D', medium: '#8A2B2B', light: '#E8DFC8', accent: '#C5932C', ground: '#6B4E35' },
+  },
+  {
+    id: 'hooked-1920s',
+    name: '1920s Hooked Rug (Approx.)',
+    roles: { dark: '#2C2825', medium: '#A8543A', light: '#EAE2D0', accent: '#D4A14A', ground: '#C9BCA4' },
+  },
+  {
+    id: 'indigo-madder',
+    name: 'Indigo & Madder (Approx.)',
+    roles: { dark: '#1E3148', medium: '#9E3B33', light: '#EFE8D8', accent: '#C89D54', ground: '#DFD5C0' },
+  },
+];
+
+const RUG_PRESETS = [
+  { label: '24×36', w: 24, h: 36, shape: 'rect' },
+  { label: '36×48', w: 36, h: 48, shape: 'rect' },
+  { label: '48×72', w: 48, h: 72, shape: 'rect' },
+  { label: '24×72 Runner', w: 24, h: 72, shape: 'runner' },
+  { label: '36" Round', w: 36, h: 36, shape: 'round' },
+  { label: '30×48 Oval', w: 30, h: 48, shape: 'oval' },
+];
+
+const SETTINGS = [
+  'straight', 'alternate-plain', 'sashing', 'on-point', 'worm-fence',
+  'fence-rail', 'strippy', 'medallion', 'barn-raising', 'straight-furrow',
+  'light-and-dark', 'streak-of-lightning', 'row',
+];
+
+const SETTING_PHRASES = {
+  straight: 'joined edge to edge without strips',
+  'alternate-plain': 'set alternately with plain squares of the ground color',
+  sashing: 'set with narrow strips between, joined at the corners by small squares',
+  'on-point': 'set diagonally upon the point, with half-squares to fill the sides',
+  'worm-fence': 'stepped diagonally after the worm-fence fashion',
+  'fence-rail': 'turned alternately after the fence-rail fashion',
+  strippy: 'joined in vertical bands alternating with plain bars',
+  medallion: 'centered as a medallion and framed with successive borders',
+  'barn-raising': 'turned from the center outward in the barn-raising manner',
+  'straight-furrow': 'laid in diagonal rows after the straight-furrow fashion',
+  'light-and-dark': 'alternated light against dark in checkerboard fashion',
+  'streak-of-lightning': 'stepped in zigzag rows like a streak of lightning',
+  row: 'worked in horizontal rows, each row carrying its own figure',
+};
+
+const PREFIXES = ['Mill Road', 'Brandywine', 'Lancaster', 'Cedar Creek', 'Providence', 'Liberty', 'Harvest', 'Quaker', 'Keystone', 'Clover', 'Orchard', 'Cottage'];
+const POSSESSIVES = ["Grandma's", "Mabel's", "Aunt Clara's", "Hannah's", "Martha's", "Uncle Sam's", "Weaver's"];
+const NOUNS = ['Puzzle', 'Star', 'Ladder', 'Path', 'Choice', 'Favorite', 'Cross', 'Fence', 'Basket', 'Window', 'Wheel', 'Medallion'];
+
+const BRIEF_MAP = {
+  ladder: { setting: 'strippy' },
+  star: { blockId: 'ohio-star', symmetry: 'D4' },
+  puzzle: { mode: 'improvisational', gridJitter: 35 },
+  path: { blockId: 'drunkards-path' },
+  fence: { setting: 'worm-fence' },
+  rail: { setting: 'fence-rail' },
+  medallion: { setting: 'medallion', borderStyle: 'sawtooth' },
+  cross: { blockId: 'maltese-cross' },
+  wheel: { blockId: 'pinwheel', symmetry: 'C4' },
+};
+
+function generateName(rng) {
+  const lead = rng.chance(0.35) ? rng.pick(POSSESSIVES) : rng.pick(PREFIXES);
+  return `${lead} ${rng.pick(NOUNS)}`;
+}
+
+// ============================================================================
+// 4. BLOCKS, SETTINGS & CHAOS ENGINE
+// ============================================================================
+function mirrorCellH(c) { return { ...c, flipX: !c.flipX, rotation: (360 - c.rotation) % 360 }; }
+function mirrorCellV(c) { return { ...c, flipX: !c.flipX, rotation: (180 - c.rotation + 360) % 360 }; }
+function rotateCell(c, d) { return { ...c, rotation: (c.rotation + d) % 360 }; }
+function mirrorCellDiag(c) { return rotateCell(mirrorCellH(c), 270); }
+
+function buildBlock(rng, blockId, gridSize, symmetry) {
+  const preset = TRADITIONAL_BLOCKS[blockId];
+  if (preset && preset.pattern) {
+    return {
+      grid: preset.grid,
+      symmetry: preset.symmetry,
+      cells: preset.pattern.map(([unit, rotation, roles, count]) => ({
+        unit,
+        rotation,
+        flipX: false,
+        roles,
+        count,
+      })),
+    };
+  }
+  const n = gridSize;
+  const grid = Array.from({ length: n }, () => Array(n).fill(null));
+  const units = ['square', 'hst', 'qst', 'flying-geese', 'square-in-square', 'drunkards-path', 'snowball', 'diamond'];
+  const roles = ['dark', 'medium', 'light'];
+  const randCell = () => {
+    const unit = rng.pick(units);
+    const slots = UNITS[unit].slots;
+    return {
+      unit,
+      rotation: rng.pick([0, 90, 180, 270]),
+      flipX: false,
+      roles: Array.from({ length: slots }, () => rng.pick(roles)),
+    };
+  };
+  const put = (r, c, cell) => { if (grid[r][c] === null) grid[r][c] = cell; };
+
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (grid[r][c] !== null) continue;
+      const base = randCell();
+      const mr = n - 1 - r;
+      const mc = n - 1 - c;
+      put(r, c, base);
+      if (symmetry === 'mirrorH') put(r, mc, mirrorCellH(base));
+      else if (symmetry === 'mirrorV') put(mr, c, mirrorCellV(base));
+      else if (symmetry === 'mirrorDiag') put(c, r, mirrorCellDiag(base));
+      else if (symmetry === 'C2') put(mr, mc, rotateCell(base, 180));
+      else if (symmetry === 'C4') {
+        put(c, mr, rotateCell(base, 90));
+        put(mr, mc, rotateCell(base, 180));
+        put(mc, r, rotateCell(base, 270));
+      } else if (symmetry === 'D4') {
+        const t = mirrorCellDiag(base);
+        put(c, mr, rotateCell(base, 90));
+        put(mr, mc, rotateCell(base, 180));
+        put(mc, r, rotateCell(base, 270));
+        put(c, r, t);
+        put(r, mc, mirrorCellH(base));
+        put(mr, c, mirrorCellV(base));
+        put(mc, mr, rotateCell(t, 180));
+      }
+    }
+  }
+  return { grid: n, symmetry, cells: grid.flat() };
+}
+
+function rotateBlockSpec(block, steps) {
+  let cur = block;
+  const k = ((steps % 4) + 4) % 4;
+  for (let s = 0; s < k; s++) {
+    const n = cur.grid;
+    const next = new Array(n * n);
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const cell = cur.cells[r * n + c];
+        next[c * n + (n - 1 - r)] = { ...cell, rotation: (cell.rotation + 90) % 360 };
+      }
+    }
+    cur = { ...cur, cells: next };
+  }
+  return cur;
+}
+
+function instantiateBlock(block, x, y, w, h, prefix) {
+  const n = block.grid;
+  const cw = w / n;
+  const ch = h / n;
+  const shapes = [];
+  let idx = 0;
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      const cell = block.cells[r * n + c];
+      const def = UNITS[cell.unit] || UNITS.square;
+      const raw = def.build(cell.count);
+      const cx = x + c * cw;
+      const cy = y + r * ch;
+      for (const sub of raw) {
+        const role = cell.roles[sub.slot % cell.roles.length] || 'dark';
+        const tr = closeRing(sub.ring.map((pt) => transformUnitPoint(pt, cell.rotation, cell.flipX)));
+        shapes.push({ id: `${prefix}_${r}_${c}_${idx++}`, role, rings: [mapRingToRect(tr, cx, cy, cw, ch)] });
+      }
+    }
+  }
+  return shapes;
+}
+
+function rotateShapesAround(shapes, cx, cy, deg) {
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return shapes.map((s) => ({
+    ...s,
+    rings: s.rings.map((ring) =>
+      closeRing(ring.map(([x, y]) => [cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos]))
+    ),
+  }));
+}
+
+function buildSettingShapes(spec) {
+  const { widthIn: W, heightIn: H, shape } = spec.rug;
+  const { type, blockSizeIn, borderIn, borderStyle, borderRole } = spec.setting;
+  const bIn = borderStyle === 'none' ? 0 : borderIn;
+  const ix = bIn;
+  const iy = bIn;
+  const iw = Math.max(2, W - 2 * bIn);
+  const ih = Math.max(2, H - 2 * bIn);
+  const shapes = [];
+
+  const rect = (id, role, x, y, w, h) => ({
+    id,
+    role,
+    rings: [closeRing([[x, y], [x + w, y], [x + w, y + h], [x, y + h]])],
+  });
+
+  // Borders
+  if (bIn > 0) {
+    if (borderStyle === 'plain') {
+      shapes.push(
+        rect('bt', borderRole, 0, 0, W, bIn),
+        rect('bb', borderRole, 0, H - bIn, W, bIn),
+        rect('bl', borderRole, 0, bIn, bIn, H - 2 * bIn),
+        rect('br', borderRole, W - bIn, bIn, bIn, H - 2 * bIn)
+      );
+    } else {
+      shapes.push(
+        rect('bc1', borderRole, 0, 0, bIn, bIn),
+        rect('bc2', borderRole, W - bIn, 0, bIn, bIn),
+        rect('bc3', borderRole, 0, H - bIn, bIn, bIn),
+        rect('bc4', borderRole, W - bIn, H - bIn, bIn, bIn)
+      );
+      const nx = Math.max(2, Math.round(iw / bIn));
+      const ny = Math.max(2, Math.round(ih / bIn));
+      const sx = iw / nx;
+      const sy = ih / ny;
+      const addSide = (pfx, cnt, horiz, x0, y0, step) => {
+        for (let i = 0; i < cnt; i++) {
+          const rx = horiz ? x0 + i * step : x0;
+          const ry = horiz ? y0 : y0 + i * step;
+          const rw = horiz ? step : bIn;
+          const rh = horiz ? bIn : step;
+          if (borderStyle === 'piano-keys') {
+            shapes.push(rect(`${pfx}_${i}`, i % 2 === 0 ? borderRole : 'light', rx, ry, rw, rh));
+          } else {
+            shapes.push(
+              { id: `${pfx}_${i}a`, role: borderRole, rings: [closeRing([[rx, ry], [rx + rw, ry], [rx, ry + rh]])] },
+              { id: `${pfx}_${i}b`, role: 'light', rings: [closeRing([[rx + rw, ry], [rx + rw, ry + rh], [rx, ry + rh]])] }
+            );
+          }
+        }
+      };
+      addSide('bt', nx, true, bIn, 0, sx);
+      addSide('bb', nx, true, bIn, H - bIn, sx);
+      addSide('bl', ny, false, 0, bIn, sy);
+      addSide('br', ny, false, W - bIn, bIn, sy);
+    }
+  }
+
+  const block = spec.block;
+  const cols = Math.max(1, Math.round(iw / blockSizeIn));
+  const rows = Math.max(1, Math.round(ih / blockSizeIn));
+  const bw = iw / cols;
+  const bh = ih / rows;
+
+  if (type === 'sashing') {
+    const sw = 1.5;
+    const cw = (iw - (cols - 1) * sw) / cols;
+    const ch = (ih - (rows - 1) * sw) / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const bx = ix + c * (cw + sw);
+        const by = iy + r * (ch + sw);
+        shapes.push(...instantiateBlock(block, bx, by, cw, ch, `b_${r}_${c}`));
+        if (c < cols - 1) shapes.push(rect(`sv_${r}_${c}`, 'light', bx + cw, by, sw, ch));
+        if (r < rows - 1) shapes.push(rect(`sh_${r}_${c}`, 'light', bx, by + ch, cw, sw));
+        if (r < rows - 1 && c < cols - 1) shapes.push(rect(`cn_${r}_${c}`, 'accent', bx + cw, by + ch, sw, sw));
+      }
+    }
+  } else if (type === 'on-point') {
+    shapes.push(rect('op_bg', 'ground', ix, iy, iw, ih));
+    const diag = blockSizeIn * Math.SQRT2;
+    const pc = Math.ceil(iw / diag) + 2;
+    const pr = Math.ceil(ih / (diag / 2)) + 2;
+    for (let r = -1; r <= pr; r++) {
+      for (let c = -1; c <= pc; c++) {
+        const cx = ix + c * diag + (r % 2 === 0 ? 0 : diag / 2);
+        const cy = iy + r * (diag / 2);
+        const raw = instantiateBlock(block, cx - blockSizeIn / 2, cy - blockSizeIn / 2, blockSizeIn, blockSizeIn, `op_${r}_${c}`);
+        shapes.push(...rotateShapesAround(raw, cx, cy, 45));
+      }
+    }
+  } else if (type === 'strippy') {
+    for (let c = 0; c < cols; c++) {
+      const bx = ix + c * bw;
+      if (c % 2 === 1) shapes.push(rect(`bar_${c}`, 'ground', bx, iy, bw, ih));
+      else for (let r = 0; r < rows; r++) shapes.push(...instantiateBlock(block, bx, iy + r * bh, bw, bh, `st_${r}_${c}`));
+    }
+  } else if (type === 'medallion') {
+    const cx = ix + iw / 2;
+    const cy = iy + ih / 2;
+    const cs = Math.min(iw, ih) * 0.46;
+    const rRoles = ['ground', 'medium', 'light'];
+    for (let k = 0; k < 3; k++) {
+      const ins = (k * (Math.min(iw, ih) - cs)) / 6;
+      shapes.push(rect(`mr_${k}`, rRoles[k], ix + ins, iy + ins, iw - 2 * ins, ih - 2 * ins));
+    }
+    shapes.push(...instantiateBlock(block, cx - cs / 2, cy - cs / 2, cs, cs, 'med_c'));
+  } else {
+    const midR = rows / 2;
+    const midC = cols / 2;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const bx = ix + c * bw;
+        const by = iy + r * bh;
+        if (type === 'alternate-plain' && (r + c) % 2 === 1) {
+          shapes.push(rect(`ap_${r}_${c}`, 'ground', bx, by, bw, bh));
+        } else {
+          let rot = 0;
+          if (type === 'worm-fence') rot = (r + c) % 4;
+          else if (type === 'fence-rail') rot = (r + c) % 2;
+          else if (type === 'barn-raising') rot = r < midR ? (c < midC ? 0 : 1) : c < midC ? 3 : 2;
+          else if (type === 'light-and-dark') rot = (r + c) % 2 === 0 ? 0 : 2;
+          else if (type === 'streak-of-lightning') rot = r % 2 === 0 ? 0 : 1;
+          else if (type === 'row') rot = r % 4;
+          shapes.push(...instantiateBlock(rotateBlockSpec(block, rot), bx, by, bw, bh, `b_${r}_${c}`));
+        }
+      }
+    }
+  }
+
+  return clipShapesToRug(shapes, W, H, shape);
+}
+
+// Pure-JS Voronoi via convex half-plane bisector clipping (zero external geometry deps)
+function buildVoronoiCrazyQuilt(rng, W, H, roles, count = 22) {
+  const sites = Array.from({ length: count }, () => [rng.float(1, W - 1), rng.float(1, H - 1)]);
+  const box = closeRing([[0, 0], [W, 0], [W, H], [0, H]]);
+  const shapes = [];
+  for (let i = 0; i < count; i++) {
+    let cell = box;
+    const [sx, sy] = sites[i];
+    for (let j = 0; j < count; j++) {
+      if (i === j) continue;
+      const [ox, oy] = sites[j];
+      const mx = (sx + ox) / 2;
+      const my = (sy + oy) / 2;
+      const dx = ox - sx;
+      const dy = oy - sy;
+      // Bisector directed so (sx, sy) is on the left/inside side
+      cell = clipPolygonHalfPlane(cell, mx, my, mx + dy, my - dx);
+      if (cell.length < 4) break;
+    }
+    if (cell.length >= 4 && ringArea(cell) > 0.25) {
+      shapes.push({ id: `vor_${i}`, role: rng.pick(roles), rings: [cell] });
+    }
+  }
+  return shapes;
+}
+
+function buildSamplerShapes(rng, W, H, roles) {
+  const rects = [{ x: 0, y: 0, w: W, h: H }];
+  while (rects.length < 11) {
+    rects.sort((a, b) => b.w * b.h - a.w * a.h);
+    const cur = rects.shift();
+    const splitV = cur.w > cur.h * 1.15 ? true : cur.h > cur.w * 1.15 ? false : rng.chance(0.5);
+    const t = rng.float(0.35, 0.65);
+    if (splitV && cur.w >= 8) {
+      const w1 = round(cur.w * t, 3);
+      rects.push({ x: cur.x, y: cur.y, w: w1, h: cur.h }, { x: cur.x + w1, y: cur.y, w: cur.w - w1, h: cur.h });
+    } else if (cur.h >= 8) {
+      const h1 = round(cur.h * t, 3);
+      rects.push({ x: cur.x, y: cur.y, w: cur.w, h: h1 }, { x: cur.x, y: cur.y + h1, w: cur.w, h: cur.h - h1 });
+    } else {
+      rects.push(cur);
+      break;
+    }
+  }
+  const shapes = [];
+  let seq = 0;
+  for (const r of rects) {
+    const motif = rng.pick(['checkers', 'stripes', 'diamonds', 'chevron']);
+    const rA = rng.pick(roles);
+    const rB = rng.pick(roles.filter((x) => x !== rA));
+    if (motif === 'checkers') {
+      const cols = Math.max(2, Math.floor(r.w / 3));
+      const rows = Math.max(2, Math.floor(r.h / 3));
+      const cw = r.w / cols;
+      const ch = r.h / rows;
+      for (let rr = 0; rr < rows; rr++) {
+        for (let cc = 0; cc < cols; cc++) {
+          const x = r.x + cc * cw;
+          const y = r.y + rr * ch;
+          shapes.push({ id: `smp_${seq++}`, role: (rr + cc) % 2 === 0 ? rA : rB, rings: [closeRing([[x, y], [x + cw, y], [x + cw, y + ch], [x, y + ch]])] });
+        }
+      }
+    } else if (motif === 'stripes') {
+      const n = Math.max(3, Math.floor(r.w / 2.2));
+      const sw = r.w / n;
+      for (let i = 0; i < n; i++) {
+        const x = r.x + i * sw;
+        shapes.push({ id: `smp_${seq++}`, role: i % 2 === 0 ? rA : rB, rings: [closeRing([[x, r.y], [x + sw, r.y], [x + sw, r.y + r.h], [x, r.y + r.h]])] });
+      }
+    } else if (motif === 'diamonds') {
+      const cx = r.x + r.w / 2;
+      const cy = r.y + r.h / 2;
+      shapes.push(
+        { id: `smp_${seq++}`, role: rB, rings: [closeRing([[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]])] },
+        { id: `smp_${seq++}`, role: rA, rings: [closeRing([[cx, r.y], [r.x + r.w, cy], [cx, r.y + r.h], [r.x, cy]])] }
+      );
+    } else {
+      const rows = Math.max(2, Math.floor(r.h / 3.5));
+      const ch = r.h / rows;
+      const mx = r.x + r.w / 2;
+      for (let i = 0; i < rows; i++) {
+        const y0 = r.y + i * ch;
+        const y1 = y0 + ch;
+        shapes.push(
+          { id: `smp_${seq++}`, role: i % 2 === 0 ? rA : rB, rings: [closeRing([[r.x, y0], [mx, y1], [r.x + r.w, y0], [r.x + r.w, y1], [r.x, y1]])] },
+          { id: `smp_${seq++}`, role: i % 2 === 0 ? rB : rA, rings: [closeRing([[r.x, y0], [mx, y0], [mx, y1]])] },
+          { id: `smp_${seq++}`, role: i % 2 === 0 ? rB : rA, rings: [closeRing([[mx, y0], [r.x + r.w, y0], [mx, y1]])] }
+        );
+      }
+    }
+  }
+  return shapes;
+}
+
+function buildFractureShapes(rng, W, H, roles) {
+  let planes = [{ id: 'f0', role: roles[0], rings: [closeRing([[0, 0], [W, 0], [W, H], [0, H]])] }];
+  let seq = 0;
+  for (let i = 0; i < 6; i++) {
+    const angle = (rng.float(20, 160) * Math.PI) / 180;
+    const cx = rng.float(0.15, 0.85) * W;
+    const cy = rng.float(0.15, 0.85) * H;
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    const next = [];
+    for (const p of planes) {
+      const left = clipPolygonHalfPlane(p.rings[0], cx, cy, cx + dx, cy + dy);
+      const right = clipPolygonHalfPlane(p.rings[0], cx, cy, cx - dx, cy - dy);
+      if (left.length >= 4 && ringArea(left) > 0.4) next.push({ id: `f_${seq++}`, role: p.role, rings: [left] });
+      if (right.length >= 4 && ringArea(right) > 0.4) {
+        const nextRole = roles[(roles.indexOf(p.role) + 1) % roles.length];
+        next.push({ id: `f_${seq++}`, role: nextRole, rings: [right] });
+      }
+    }
+    planes = next;
+  }
+  // Sun arcs at edges (Fleisher No. 710 reference)
+  const rad = rng.float(6, Math.min(W, H) * 0.32);
+  const ay = rng.float(0.3, 0.7) * H;
+  planes.push({
+    id: 'frac_arc_l',
+    role: roles[roles.length - 1] || 'accent',
+    rings: [closeRing([[0, ay], ...sampleArc(0, ay, rad, rad, -Math.PI / 2, Math.PI / 2, 16)])],
+  });
+  return planes;
+}
+
+function buildIrregularStrips(rng, W, H, roles, variance) {
+  const shapes = [];
+  const avg = Math.max(2.5, W / rng.int(5, 10));
+  let cur = 0;
+  let idx = 0;
+  while (cur < W - 0.5) {
+    let w = round(Math.max(1.5, avg * (1 + (rng.next() * 2 - 1) * variance * 0.7)), 3);
+    if (W - (cur + w) < 1.5) w = round(W - cur, 3);
+    const splitY = rng.chance(0.45) ? round(H * rng.float(0.25, 0.75), 3) : H;
+    const rA = rng.pick(roles);
+    const rB = rng.pick(roles.filter((r) => r !== rA));
+    shapes.push({ id: `is_${idx++}`, role: rA, rings: [closeRing([[cur, 0], [cur + w, 0], [cur + w, splitY], [cur, splitY]])] });
+    if (splitY < H - 0.5) {
+      shapes.push({ id: `is_${idx++}`, role: rB, rings: [closeRing([[cur, splitY], [cur + w, splitY], [cur + w, H], [cur, H]])] });
+    }
+    cur = round(cur + w, 3);
+  }
+  return shapes;
+}
+
+function buildHousetop(rng, W, H, roles) {
+  const shapes = [];
+  let x0 = round(W * rng.float(0.32, 0.42), 3);
+  let y0 = round(H * rng.float(0.32, 0.42), 3);
+  let x1 = round(x0 + W * rng.float(0.16, 0.24), 3);
+  let y1 = round(y0 + H * rng.float(0.16, 0.24), 3);
+  shapes.push({ id: 'ht_core', role: roles[0], rings: [closeRing([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])] });
+  const rounds = 5;
+  const sx = Math.max(1.5, Math.min(x0, W - x1) / rounds);
+  const sy = Math.max(1.5, Math.min(y0, H - y1) / rounds);
+  for (let r = 0; r < rounds; r++) {
+    const nx0 = Math.max(0, round(x0 - sx * rng.float(0.6, 1.4), 3));
+    const ny0 = Math.max(0, round(y0 - sy * rng.float(0.6, 1.4), 3));
+    const nx1 = Math.min(W, round(x1 + sx * rng.float(0.6, 1.4), 3));
+    const ny1 = Math.min(H, round(y1 + sy * rng.float(0.6, 1.4), 3));
+    const rMain = roles[(r + 1) % roles.length];
+    const rBreak = rng.chance(0.45) ? rng.pick(roles) : rMain;
+    shapes.push(
+      { id: `ht_${r}t`, role: rMain, rings: [closeRing([[nx0, ny0], [nx1, ny0], [nx1, y0], [nx0, y0]])] },
+      { id: `ht_${r}b`, role: rBreak, rings: [closeRing([[nx0, y1], [nx1, y1], [nx1, ny1], [nx0, ny1]])] },
+      { id: `ht_${r}l`, role: rMain, rings: [closeRing([[nx0, y0], [x0, y0], [x0, y1], [nx0, y1]])] },
+      { id: `ht_${r}r`, role: rng.chance(0.3) ? rBreak : rMain, rings: [closeRing([[x1, y0], [nx1, y0], [nx1, y1], [x1, y1]])] }
+    );
+    x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
+  }
+  return shapes;
+}
+
+function applyChaos(baseShapes, spec) {
+  const { chaos, rug, palette } = spec;
+  if (chaos.mode === 'strict') return baseShapes;
+  const rng = createRng(`${spec.seed}:chaos`);
+  const roles = Object.keys(palette.roles);
+  let shapes = baseShapes;
+
+  if (chaos.mode === 'improvisational') {
+    if (chaos.stripVariance > 60) shapes = buildIrregularStrips(rng, rug.widthIn, rug.heightIn, roles, chaos.stripVariance / 100);
+    else if (chaos.symmetryBreak > 65) shapes = buildHousetop(rng, rug.widthIn, rug.heightIn, roles);
+
+    if (chaos.gridJitter > 0) {
+      const ang = (rng.float(-1, 1) * (chaos.gridJitter / 100) * 6 * Math.PI) / 180;
+      const sx = Math.tan(ang) * 0.55;
+      const sy = Math.tan(ang * rng.float(-1, 1)) * 0.55;
+      const cx = rug.widthIn / 2;
+      const cy = rug.heightIn / 2;
+      shapes = shapes.map((s) => ({
+        ...s,
+        rings: s.rings.map((ring) => closeRing(ring.map(([x, y]) => [x + (y - cy) * sx, y + (x - cx) * sy]))),
+      }));
+    }
+    if (chaos.colorRuleBreak > 0) {
+      const prob = (chaos.colorRuleBreak / 100) * 0.35;
+      shapes = shapes.map((s) => (rng.chance(prob) ? { ...s, role: rng.pick(roles) } : s));
+    }
+  } else if (chaos.mode === 'chaotic') {
+    if (chaos.chaoticSub === 'crazy') shapes = buildVoronoiCrazyQuilt(rng, rug.widthIn, rug.heightIn, roles, 22);
+    else if (chaos.chaoticSub === 'sampler') shapes = buildSamplerShapes(rng, rug.widthIn, rug.heightIn, roles);
+    else shapes = buildFractureShapes(rng, rug.widthIn, rug.heightIn, roles);
+  }
+
+  return clipShapesToRug(shapes, rug.widthIn, rug.heightIn, rug.shape);
+}
+
+// ============================================================================
+// 5. VALIDATION, RECIPE TEXT & TRANSFER SVG EXPORTERS
+// ============================================================================
+function validateShapes(shapes, spec) {
+  const minF = spec.constraints.minFeatureIn;
+  let minHw = Infinity;
+  let tinyCount = 0;
+  const usedColors = new Set();
+  for (const s of shapes) {
+    usedColors.add(spec.palette.roles[s.role] || '#000000');
+    const hw = hydraulicWidth(s);
+    if (hw < minHw) minHw = hw;
+    if (hw < minF * 0.45) tinyCount++;
+  }
+  const colorViolation = usedColors.size > spec.constraints.maxColors;
+  return {
+    passed: tinyCount === 0 && !colorViolation,
+    tinyCount,
+    colorCount: usedColors.size,
+    minObservedWidthIn: minHw === Infinity ? 0 : round(minHw, 2),
+  };
+}
+
+function buildRecipe(spec, shapes) {
+  const roles = Array.from(new Set(shapes.map((s) => s.role)));
+  const settingPhrase = SETTING_PHRASES[spec.setting.type] || 'set in regular rows';
+  const bIn = spec.setting.borderStyle === 'none' ? 0 : spec.setting.borderIn;
+  const modeNote =
+    spec.chaos.mode === 'improvisational'
+      ? ' Pieced freely by eye in the improvisational spirit, allowing strips and seams to wander.'
+      : spec.chaos.mode === 'chaotic'
+      ? ` Composed without a regular block grid (${spec.chaos.chaoticSub} fashion).`
+      : '';
+
+  const periodText = `No. ${spec.catalogNo} — "${spec.name}." Tufted of ${roles.length} colors (${roles.join(', ')}). It is well to keep the ${roles[roles.length - 1] || 'light'} the same throughout. The block is ${spec.block.grid * spec.block.grid} squares (${spec.block.grid} by ${spec.block.grid}), arranged with ${spec.block.symmetry} symmetry. Set ${settingPhrase}.${bIn > 0 ? ` The border is ${bIn} inches wide, of ${spec.setting.borderRole}.` : ''}${modeNote} Any odds and ends may be used for the light if care is taken to keep them near the same shade. Rug ${spec.rug.widthIn} × ${spec.rug.heightIn} inches (${spec.rug.shape}).`;
+
+  const areas = {};
+  for (const s of shapes) areas[s.role] = (areas[s.role] || 0) + shapeArea(s);
+  const yarnRows = Object.entries(areas).map(([role, sqIn], idx) => ({
+    number: idx + 1,
+    role,
+    color: spec.palette.roles[role] || '#000000',
+    areaSqIn: round(sqIn, 1),
+    cutGrams: Math.round(sqIn * 1.8),
+    loopGrams: Math.round(sqIn * 1.4),
+  }));
+
+  return { periodText, yarnRows };
+}
+
+function renderSvgString(spec, shapes, viewMode, mirrored, forDownload = false) {
+  const w = round(spec.rug.widthIn, 3);
+  const h = round(spec.rug.heightIn, 3);
+  const sizeAttrs = forDownload
+    ? `width="${w}in" height="${h}in"`
+    : `width="100%" height="100%" preserveAspectRatio="xMidYMid meet"`;
+  const mirrorAttr = mirrored ? ` transform="translate(${w} 0) scale(-1 1)"` : '';
+
+  if (viewMode === 'pounce') {
+    const seen = new Set();
+    const dots = [];
+    for (const s of shapes) {
+      const ring = s.rings[0];
+      for (let i = 0; i < ring.length - 1; i++) {
+        const [x1, y1] = ring[i];
+        const [x2, y2] = ring[i + 1];
+        const len = Math.hypot(x2 - x1, y2 - y1);
+        const steps = Math.max(1, Math.round(len / 0.45));
+        for (let k = 0; k < steps; k++) {
+          const x = round(x1 + ((x2 - x1) * k) / steps, 2);
+          const y = round(y1 + ((y2 - y1) * k) / steps, 2);
+          const key = `${Math.round(x * 10)},${Math.round(y * 10)}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            dots.push(`  <circle cx="${x}" cy="${y}" r="0.06" fill="#1c1917"/>`);
+          }
+        }
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" ${sizeAttrs}><rect width="${w}" height="${h}" fill="#ffffff"/><g${mirrorAttr}>${dots.join('')}</g></svg>`;
+  }
+
+  if (viewMode === 'stencil') {
+    const paths = shapes
+      .map((s) => {
+        const d = s.rings[0].map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${round(x, 3)} ${round(y, 3)}`).join(' ') + ' Z';
+        const fill = spec.palette.roles[s.role] || '#1c1917';
+        return `<path d="${d}" fill="${fill}" fill-opacity="0.22" stroke="${fill}" stroke-width="0.14"/>`;
+      })
+      .join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" ${sizeAttrs}><rect width="${w}" height="${h}" fill="#ffffff"/><g${mirrorAttr}>${paths}</g></svg>`;
+  }
+
+  if (viewMode === 'cbn') {
+    const roles = Array.from(new Set(shapes.map((s) => s.role)));
+    const roleNum = Object.fromEntries(roles.map((r, i) => [r, i + 1]));
+    const items = shapes
+      .map((s) => {
+        const d = s.rings[0].map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${round(x, 3)} ${round(y, 3)}`).join(' ') + ' Z';
+        let label = '';
+        if (shapeArea(s) >= 1.5) {
+          const [cx, cy] = ringCentroid(s.rings[0]);
+          const lx = mirrored ? round(w - cx, 3) : cx;
+          label = `<text x="${lx}" y="${cy}" text-anchor="middle" dominant-baseline="central" font-family="monospace" font-size="0.95" fill="#1c1917">${roleNum[s.role]}</text>`;
+        }
+        return `<path d="${d}" fill="#ffffff" stroke="#1c1917" stroke-width="0.08"${mirrorAttr}/>${label}`;
+      })
+      .join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" ${sizeAttrs}><rect width="${w}" height="${h}" fill="#ffffff"/>${items}</svg>`;
+  }
+
+  // Flat solid-fill graphic design (default)
+  const paths = shapes
+    .map((s) => {
+      const d = s.rings[0].map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${round(x, 3)} ${round(y, 3)}`).join(' ') + ' Z';
+      const fill = spec.palette.roles[s.role] || '#1c1917';
+      return `<path d="${d}" fill="${fill}" shape-rendering="geometricPrecision"/>`;
+    })
+    .join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" ${sizeAttrs}><g${mirrorAttr}>${paths}</g></svg>`;
+}
+
+// ============================================================================
+// 6. FULL STUDIO UI (Phases 1–6)
+// ============================================================================
+const INITIAL_SOURCES = [
+  {
+    id: 'src_olympia',
+    title: 'Olympia Quilt Block Clipping (1894)',
+    callNumber: 'Doc. 440',
+    repository: 'Winterthur Library',
+    transcription: 'Three values — dark, medium and light — one held constant across the quilt. Set with plain squares or half-squares for a fence-rail effect.',
+    presetBlock: 'olympia',
+    presetSetting: 'fence-rail',
+  },
+  {
+    id: 'src_unclesam',
+    title: "Uncle Sam's Favorite (1894)",
+    callNumber: 'NK2799 F60',
+    repository: 'Winterthur Library',
+    transcription: 'Two colors, or medium cross, dark half-squares, light remainder. Set with plain blocks, strips or worm fence.',
+    presetBlock: 'uncle-sams-favorite',
+    presetSetting: 'worm-fence',
+  },
+];
+
+export default function PatternRecipesStudio() {
+  const [tab, setTab] = useState('studio');
+  const [mode, setMode] = useState('strict');
+  const [chaoticSub, setChaoticSub] = useState('crazy');
+  const [blockId, setBlockId] = useState('shoofly');
+  const [grid, setGrid] = useState(3);
+  const [symmetry, setSymmetry] = useState('D4');
+  const [setting, setSetting] = useState('straight');
+  const [borderStyle, setBorderStyle] = useState('plain');
+  const [rugIdx, setRugIdx] = useState(0);
+  const [paletteId, setPaletteId] = useState('indigo-madder');
+  const [customRoles, setCustomRoles] = useState({ ...PALETTES[2].roles });
+  const [seed, setSeed] = useState('winterthur-1894');
+  const [briefInput, setBriefInput] = useState('');
+  const [batchCount, setBatchCount] = useState(12);
+
+  // Fine chaos sliders
+  const [gridJitter, setGridJitter] = useState(35);
+  const [stripVariance, setStripVariance] = useState(45);
+  const [symmetryBreak, setSymmetryBreak] = useState(20);
+  const [colorRuleBreak, setColorRuleBreak] = useState(20);
+
+  // Preview toggles
+  const [viewMode, setViewMode] = useState('flat');
+  const [mirrored, setMirrored] = useState(false);
+  const [instructionsOnly, setInstructionsOnly] = useState(false);
+
+  // Library, Lineage & Sources state
+  const [catalogSeq, setCatalogSeq] = useState(1001);
+  const [library, setLibrary] = useState([]);
+  const [activeId, setActiveId] = useState(null);
+  const [filterMode, setFilterMode] = useState('all');
+  const [filterFav, setFilterFav] = useState(false);
+  const [sources, setSources] = useState(INITIAL_SOURCES);
+  const [newSrc, setNewSrc] = useState({ title: '', callNumber: '', repository: 'Winterthur Library', transcription: '' });
+
+  const makeSpec = (opts = {}) => {
+    const useSeed = opts.seed ?? seed;
+    const rng = createRng(useSeed);
+    const catNo = opts.catalogNo ?? catalogSeq;
+    const rugPreset = RUG_PRESETS[opts.rugIdx ?? rugIdx];
+    const useBlockId = opts.blockId ?? blockId;
+    const useGrid = opts.grid ?? grid;
+    const useSym = opts.symmetry ?? symmetry;
+    const useSetting = opts.setting ?? setting;
+    const useMode = opts.mode ?? mode;
+    const useSub = opts.chaoticSub ?? chaoticSub;
+    const block = buildBlock(rng.fork('blk'), useBlockId, useGrid, useSym);
+    return {
+      id: `pat_${useSeed}_${catNo}`,
+      catalogNo: catNo,
+      name: opts.name ?? (briefInput.trim() || generateName(rng.fork('name'))),
+      seed: useSeed,
+      rug: { widthIn: rugPreset.w, heightIn: rugPreset.h, shape: rugPreset.shape },
+      block,
+      setting: {
+        type: useSetting,
+        blockSizeIn: 12,
+        borderIn: borderStyle === 'none' ? 0 : 3,
+        borderStyle,
+        borderRole: 'dark',
+      },
+      palette: {
+        name: PALETTES.find((p) => p.id === paletteId)?.name || 'Custom',
+        roles: { ...customRoles },
+      },
+      chaos: {
+        mode: useMode,
+        chaoticSub: useSub,
+        gridJitter,
+        stripVariance,
+        symmetryBreak,
+        colorRuleBreak,
+      },
+      constraints: { minFeatureIn: 0.75, maxColors: 6 },
+      parentId: opts.parentId,
+      source: opts.source,
+    };
+  };
+
+  const activeRecord = useMemo(() => library.find((r) => r.id === activeId) || null, [library, activeId]);
+
+  const currentSpec = useMemo(() => {
+    if (activeRecord) return { ...activeRecord.spec, palette: { ...activeRecord.spec.palette, roles: { ...customRoles } } };
+    return makeSpec();
+  }, [activeRecord, seed, blockId, grid, symmetry, setting, borderStyle, rugIdx, customRoles, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, briefInput]);
+
+  const currentComputed = useMemo(() => {
+    const base = buildSettingShapes(currentSpec);
+    const shapes = applyChaos(base, currentSpec);
+    const constraints = validateShapes(shapes, currentSpec);
+    const { periodText, yarnRows } = buildRecipe(currentSpec, shapes);
+    const previewSvg = renderSvgString(currentSpec, shapes, viewMode, mirrored, false);
+    return { shapes, constraints, periodText, yarnRows, previewSvg };
+  }, [currentSpec, viewMode, mirrored]);
+
+  const handleSelectPalette = (id) => {
+    setPaletteId(id);
+    const found = PALETTES.find((p) => p.id === id);
+    if (found) setCustomRoles({ ...found.roles });
+  };
+
+  const handleBriefChange = (val) => {
+    setBriefInput(val);
+    setActiveId(null);
+    const tokens = val.toLowerCase().split(/\s+/);
+    for (const tok of tokens) {
+      const hit = BRIEF_MAP[tok];
+      if (!hit) continue;
+      if (hit.setting) setSetting(hit.setting);
+      if (hit.blockId) setBlockId(hit.blockId);
+      if (hit.symmetry) setSymmetry(hit.symmetry);
+      if (hit.mode) setMode(hit.mode);
+      if (hit.borderStyle) setBorderStyle(hit.borderStyle);
+    }
+  };
+
+  const handleGenerateBatch = (override = {}) => {
+    const count = Math.max(1, Math.min(100, override.count ?? batchCount));
+    const batch = [];
+    for (let i = 0; i < count; i++) {
+      const catNo = catalogSeq + i;
+      const itemSeed = `${override.seedPrefix ?? seed}-${catNo}`;
+      const spec = makeSpec({
+        seed: itemSeed,
+        catalogNo: catNo,
+        name: override.name ? `${override.name} #${i + 1}` : undefined,
+        blockId: override.blockId,
+        setting: override.setting,
+        source: override.source,
+      });
+      const shapes = applyChaos(buildSettingShapes(spec), spec);
+      const constraints = validateShapes(shapes, spec);
+      const { periodText } = buildRecipe(spec, shapes);
+      spec.recipeText = periodText;
+      batch.push({
+        id: spec.id,
+        spec,
+        constraints,
+        favorite: false,
+        thumbSvg: renderSvgString(spec, shapes, 'flat', false, false),
+      });
+    }
+    setLibrary((prev) => [...batch.reverse(), ...prev]);
+    setCatalogSeq((n) => n + count);
+    if (batch.length > 0) setActiveId(batch[batch.length - 1].id);
+  };
+
+  const handleMakeDriftCopies = (parentSpec) => {
+    const copies = [];
+    for (let i = 0; i < 3; i++) {
+      const catNo = catalogSeq + i;
+      const rng = createRng(`${parentSpec.seed}:drift:${catNo}`);
+      const nextBlock = {
+        ...parentSpec.block,
+        cells: parentSpec.block.cells.map((c) => ({ ...c, roles: [...c.roles] })),
+      };
+      if (nextBlock.cells.length > 0) {
+        const idx = rng.int(0, nextBlock.cells.length - 1);
+        nextBlock.cells[idx].unit = rng.pick(ALL_UNIT_IDS);
+        nextBlock.cells[idx].rotation = rng.pick([0, 90, 180, 270]);
+      }
+      const childSpec = {
+        ...parentSpec,
+        id: `pat_${parentSpec.seed}_c${catNo}`,
+        catalogNo: catNo,
+        name: `${parentSpec.name} (Copy ${i + 1})`,
+        seed: `${parentSpec.seed}:c${i + 1}`,
+        block: nextBlock,
+        parentId: parentSpec.id,
+      };
+      const shapes = applyChaos(buildSettingShapes(childSpec), childSpec);
+      const constraints = validateShapes(shapes, childSpec);
+      const { periodText } = buildRecipe(childSpec, shapes);
+      childSpec.recipeText = periodText;
+      copies.push({
+        id: childSpec.id,
+        spec: childSpec,
+        constraints,
+        favorite: false,
+        thumbSvg: renderSvgString(childSpec, shapes, 'flat', false, false),
+      });
+    }
+    setLibrary((prev) => [...copies.reverse(), ...prev]);
+    setCatalogSeq((n) => n + 3);
+  };
+
+  const downloadFile = (filename, content, mime) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const filteredLibrary = library.filter((r) => {
+    if (filterFav && !r.favorite) return false;
+    if (filterMode !== 'all' && r.spec.chaos.mode !== filterMode) return false;
+    return true;
+  });
+
+  return (
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#F5F2EB] text-stone-900 font-sans">
+      {/* Top Reading-Room Navigation */}
+      <header className="h-12 shrink-0 px-4 border-b border-stone-300 bg-[#FAF8F4] flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <span className="font-serif text-lg tracking-tight font-medium">Pattern Recipes</span>
+          <span className="text-[10px] font-mono uppercase tracking-widest px-2 py-0.5 border border-stone-300 text-stone-500 rounded">
+            Winterthur Studio
+          </span>
+        </div>
+        <nav className="flex items-center gap-1.5 text-xs">
+          {[
+            { id: 'studio', label: 'Studio', icon: Sliders },
+            { id: 'gallery', label: `Gallery (${library.length})`, icon: Grid },
+            { id: 'lineage', label: 'Lineage', icon: GitBranch },
+            { id: 'sources', label: `Sources (${sources.length})`, icon: BookOpen },
+          ].map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`px-3 py-1.5 rounded flex items-center gap-1.5 border ${
+                tab === id
+                  ? 'bg-stone-900 text-stone-50 border-stone-900'
+                  : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      {/* Main Workspace */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Left Control Sidebar */}
+        <aside className="w-72 shrink-0 border-r border-stone-300 bg-[#FAF8F4] p-4 overflow-y-auto space-y-4 text-xs">
+          {/* Mode Dial */}
+          <div className="space-y-1.5">
+            <div className="flex justify-between text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
+              <span>Mode Dial</span>
+              <span>Order ↔ Chaos</span>
+            </div>
+            <div className="grid grid-cols-3 border border-stone-300 rounded overflow-hidden">
+              {['strict', 'improvisational', 'chaotic'].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => { setMode(m); setActiveId(null); }}
+                  className={`py-1.5 capitalize ${
+                    mode === m ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'
+                  }`}
+                >
+                  {m === 'improvisational' ? 'Improv' : m}
+                </button>
+              ))}
+            </div>
+
+            {mode === 'chaotic' && (
+              <div className="grid grid-cols-3 gap-1 pt-1">
+                {[
+                  { id: 'crazy', label: 'Crazy Quilt' },
+                  { id: 'sampler', label: 'Sampler' },
+                  { id: 'fracture', label: 'Fracture' },
+                ].map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => { setChaoticSub(c.id); setActiveId(null); }}
+                    className={`py-1 px-1.5 rounded border text-[11px] ${
+                      chaoticSub === c.id ? 'bg-stone-900 text-white border-stone-900' : 'bg-white border-stone-300'
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {mode !== 'strict' && (
+              <div className="space-y-2 pt-2 border-t border-stone-200">
+                {[
+                  { label: 'Grid Drift', val: gridJitter, set: setGridJitter },
+                  { label: 'Strip Variance', val: stripVariance, set: setStripVariance },
+                  { label: 'Housetop / Sym Break', val: symmetryBreak, set: setSymmetryBreak },
+                  { label: 'Making Do / Rule Break', val: colorRuleBreak, set: setColorRuleBreak },
+                ].map((s) => (
+                  <div key={s.label} className="space-y-0.5">
+                    <div className="flex justify-between text-[11px] text-stone-600">
+                      <span>{s.label}</span>
+                      <span className="font-mono">{s.val}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={s.val}
+                      onChange={(e) => { s.set(Number(e.target.value)); setActiveId(null); }}
+                      className="w-full accent-stone-900"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Block & Setting */}
+          <div className="space-y-2 pt-3 border-t border-stone-200">
+            <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Block & Setting</div>
+            <select
+              value={blockId}
+              onChange={(e) => { setBlockId(e.target.value); setActiveId(null); }}
+              className="w-full border border-stone-300 bg-white rounded px-2 py-1.5"
+            >
+              {Object.entries(TRADITIONAL_BLOCKS).map(([id, b]) => (
+                <option key={id} value={id}>{b.name}</option>
+              ))}
+            </select>
+
+            {blockId === 'procedural' && (
+              <div className="grid grid-cols-2 gap-1.5">
+                <select
+                  value={grid}
+                  onChange={(e) => { setGrid(Number(e.target.value)); setActiveId(null); }}
+                  className="border border-stone-300 bg-white rounded px-2 py-1"
+                >
+                  {[2, 3, 4, 5, 6].map((g) => <option key={g} value={g}>{g}×{g} Grid</option>)}
+                </select>
+                <select
+                  value={symmetry}
+                  onChange={(e) => { setSymmetry(e.target.value); setActiveId(null); }}
+                  className="border border-stone-300 bg-white rounded px-2 py-1"
+                >
+                  {['D4', 'C4', 'C2', 'mirrorH', 'mirrorV', 'mirrorDiag', 'none'].map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <select
+                value={setting}
+                onChange={(e) => { setSetting(e.target.value); setActiveId(null); }}
+                className="border border-stone-300 bg-white rounded px-2 py-1"
+              >
+                {SETTINGS.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <select
+                value={borderStyle}
+                onChange={(e) => { setBorderStyle(e.target.value); setActiveId(null); }}
+                className="border border-stone-300 bg-white rounded px-2 py-1"
+              >
+                <option value="plain">Plain (3")</option>
+                <option value="sawtooth">Sawtooth</option>
+                <option value="piano-keys">Piano Keys</option>
+                <option value="none">No Border</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap gap-1 pt-1">
+              {RUG_PRESETS.map((r, i) => (
+                <button
+                  key={r.label}
+                  type="button"
+                  onClick={() => { setRugIdx(i); setActiveId(null); }}
+                  className={`px-2 py-1 rounded border text-[11px] ${
+                    rugIdx === i ? 'bg-stone-900 text-white border-stone-900' : 'bg-white border-stone-300'
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Role-Based Dye Palette */}
+          <div className="space-y-2 pt-3 border-t border-stone-200">
+            <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Role-Based Dye Palette</div>
+            <div className="space-y-1">
+              {PALETTES.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => handleSelectPalette(p.id)}
+                  className={`w-full px-2 py-1.5 rounded border flex items-center justify-between text-[11px] ${
+                    paletteId === p.id ? 'border-stone-900 bg-white font-medium' : 'border-stone-200 bg-white/70'
+                  }`}
+                >
+                  <span>{p.name}</span>
+                  <span className="flex gap-0.5">
+                    {Object.values(p.roles).map((hex, i) => (
+                      <span key={i} className="w-2.5 h-2.5 rounded-sm border border-black/10" style={{ background: hex }} />
+                    ))}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-5 gap-1 pt-1">
+              {Object.entries(customRoles).map(([role, hex]) => (
+                <label key={role} className="flex flex-col items-center gap-0.5 cursor-pointer">
+                  <input
+                    type="color"
+                    value={hex}
+                    onChange={(e) => setCustomRoles((prev) => ({ ...prev, [role]: e.target.value }))}
+                    className="w-full h-6 p-0 border border-stone-300 rounded cursor-pointer"
+                  />
+                  <span className="text-[9px] capitalize text-stone-500">{role}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* Seed, Name-as-Brief & Batch */}
+          <div className="space-y-2 pt-3 border-t border-stone-200">
+            <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Seed & Name-as-Brief</div>
+            <div className="flex gap-1">
+              <input
+                value={seed}
+                onChange={(e) => { setSeed(e.target.value); setActiveId(null); }}
+                className="flex-1 border border-stone-300 bg-white rounded px-2 py-1 font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => { setSeed(`wt-${Math.floor(Date.now() % 100000)}`); setActiveId(null); }}
+                className="px-2 border border-stone-300 bg-white rounded hover:bg-stone-100"
+                title="Randomize seed"
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <input
+              placeholder='Name as brief (e.g. "Mill Road Star Ladder")'
+              value={briefInput}
+              onChange={(e) => handleBriefChange(e.target.value)}
+              className="w-full border border-stone-300 bg-white rounded px-2 py-1"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-stone-600">Batch Count (1–100)</span>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={batchCount}
+                onChange={(e) => setBatchCount(Number(e.target.value))}
+                className="w-20 border border-stone-300 bg-white rounded px-2 py-1 font-mono text-right"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => handleGenerateBatch()}
+              className="w-full py-2 bg-stone-900 text-white rounded font-medium flex items-center justify-center gap-1.5 hover:bg-stone-800"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Generate {batchCount} Patterns</span>
+            </button>
+          </div>
+        </aside>
+
+        {/* Right Content Area */}
+        <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+          {tab === 'studio' && (
+            <div className="flex-1 min-h-0 overflow-y-auto p-5">
+              <div className="max-w-5xl mx-auto space-y-4">
+                {/* Header bar */}
+                <div className="bg-white border border-stone-200 rounded p-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs text-stone-500">No. {currentSpec.catalogNo}</span>
+                      <h2 className="font-serif text-lg text-stone-900">“{currentSpec.name}”</h2>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded ${
+                          currentComputed.constraints.passed
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}
+                      >
+                        {currentComputed.constraints.passed ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+                        {currentComputed.constraints.passed ? 'PASS' : `CHECK (${currentComputed.constraints.tinyCount} fine)`}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono text-stone-500 mt-0.5">
+                      seed: {currentSpec.seed} · {currentSpec.rug.widthIn}"×{currentSpec.rug.heightIn}" ({currentSpec.rug.shape}) · {currentSpec.chaos.mode}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setMirrored((m) => !m)}
+                      className={`px-2.5 py-1.5 rounded border flex items-center gap-1 ${
+                        mirrored ? 'bg-stone-900 text-white border-stone-900' : 'bg-white border-stone-300'
+                      }`}
+                    >
+                      <FlipHorizontal2 className="w-3.5 h-3.5" />
+                      <span>Mirror (Back)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInstructionsOnly((v) => !v)}
+                      className={`px-2.5 py-1.5 rounded border flex items-center gap-1 ${
+                        instructionsOnly ? 'bg-stone-900 text-white border-stone-900' : 'bg-white border-stone-300'
+                      }`}
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>Instructions Only</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Viewport-constrained Stage */}
+                {!instructionsOnly && (
+                  <div className="bg-white border border-stone-200 rounded p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex border border-stone-300 rounded overflow-hidden">
+                        {[
+                          { id: 'flat', label: 'Flat Design' },
+                          { id: 'pounce', label: 'Pounce Dots' },
+                          { id: 'stencil', label: 'Stencil Layers' },
+                          { id: 'cbn', label: 'Color-by-Number' },
+                        ].map((v) => (
+                          <button
+                            key={v.id}
+                            type="button"
+                            onClick={() => setViewMode(v.id)}
+                            className={`px-3 py-1 ${
+                              viewMode === v.id ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'
+                            }`}
+                          >
+                            {v.label}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="font-mono text-[11px] text-stone-500">
+                        {mirrored ? 'MIRRORED BACK' : 'FRONT VIEW'} · {currentComputed.shapes.length} shapes
+                      </span>
+                    </div>
+
+                    {/* Constrained SVG box — fits cleanly inside Chrome viewport */}
+                    <div className="w-full h-[54vh] min-h-[300px] max-h-[560px] bg-[#F2EFE8] rounded flex items-center justify-center p-4 overflow-hidden">
+                      <div
+                        className="w-full h-full flex items-center justify-center [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full [&>svg]:shadow-sm"
+                        dangerouslySetInnerHTML={{ __html: currentComputed.previewSvg }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Written Recipe + Yarn Estimates */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="bg-white border border-stone-200 rounded p-4 space-y-2">
+                    <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
+                      Written Recipe (1890s Newspaper Voice)
+                    </div>
+                    <p className="font-serif text-sm leading-relaxed text-stone-800">
+                      {currentComputed.periodText}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5 pt-2 border-t border-stone-100">
+                      {[
+                        { label: 'flat.svg', mode: 'flat' },
+                        { label: 'pounce.svg', mode: 'pounce' },
+                        { label: 'stencil.svg', mode: 'stencil' },
+                        { label: 'color-by-number.svg', mode: 'cbn' },
+                      ].map((exp) => (
+                        <button
+                          key={exp.label}
+                          type="button"
+                          onClick={() =>
+                            downloadFile(
+                              `no-${currentSpec.catalogNo}-${exp.label}`,
+                              renderSvgString(currentSpec, currentComputed.shapes, exp.mode, mirrored, true),
+                              'image/svg+xml'
+                            )
+                          }
+                          className="px-2.5 py-1 border border-stone-300 bg-stone-50 hover:bg-stone-100 rounded text-[11px] inline-flex items-center gap-1"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>{exp.label}</span>
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => downloadFile(`no-${currentSpec.catalogNo}-recipe.txt`, currentComputed.periodText, 'text/plain')}
+                        className="px-2.5 py-1 border border-stone-300 bg-stone-50 hover:bg-stone-100 rounded text-[11px]"
+                      >
+                        recipe.txt
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => downloadFile(`no-${currentSpec.catalogNo}-spec.json`, JSON.stringify(currentSpec, null, 2), 'application/json')}
+                        className="px-2.5 py-1 border border-stone-300 bg-stone-50 hover:bg-stone-100 rounded text-[11px]"
+                      >
+                        spec.json
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-stone-200 rounded p-4 space-y-2">
+                    <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
+                      Yarn Area & Weight Estimates (1.8 g/in² cut · 1.4 g/in² loop)
+                    </div>
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-stone-200 text-stone-500 text-left">
+                          <th className="py-1 font-medium">Role</th>
+                          <th className="py-1 font-medium text-right">Sq In</th>
+                          <th className="py-1 font-medium text-right">Cut Pile</th>
+                          <th className="py-1 font-medium text-right">Loop Pile</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {currentComputed.yarnRows.map((row) => (
+                          <tr key={row.role} className="border-b border-stone-100">
+                            <td className="py-1.5 flex items-center gap-2">
+                              <span className="w-3 h-3 rounded-sm border border-black/15" style={{ background: row.color }} />
+                              <span className="capitalize font-medium">{row.role}</span>
+                            </td>
+                            <td className="py-1.5 text-right font-mono">{row.areaSqIn}</td>
+                            <td className="py-1.5 text-right font-mono">{row.cutGrams}g</td>
+                            <td className="py-1.5 text-right font-mono">{row.loopGrams}g</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'gallery' && (
+            <div className="flex-1 min-h-0 flex flex-col">
+              <div className="px-4 py-2.5 border-b border-stone-300 bg-[#FAF8F4] flex items-center gap-3 text-xs">
+                <select
+                  value={filterMode}
+                  onChange={(e) => setFilterMode(e.target.value)}
+                  className="border border-stone-300 bg-white rounded px-2 py-1"
+                >
+                  <option value="all">All Modes</option>
+                  <option value="strict">Strict</option>
+                  <option value="improvisational">Improvisational</option>
+                  <option value="chaotic">Chaotic</option>
+                </select>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={filterFav} onChange={(e) => setFilterFav(e.target.checked)} />
+                  <span>Favorites ★</span>
+                </label>
+                <span className="ml-auto font-mono text-stone-500">{filteredLibrary.length} patterns</span>
+              </div>
+              <div className="flex-1 overflow-y-auto p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 content-start">
+                {filteredLibrary.length === 0 ? (
+                  <div className="col-span-full text-center py-16 text-stone-500 font-serif">
+                    Click “Generate Patterns” on the left to populate the studio gallery.
+                  </div>
+                ) : (
+                  filteredLibrary.map((rec) => (
+                    <div
+                      key={rec.id}
+                      onClick={() => { setActiveId(rec.id); setTab('studio'); }}
+                      className="cursor-pointer bg-white border border-stone-200 hover:border-stone-500 rounded p-2.5 flex flex-col gap-2"
+                    >
+                      <div className="h-40 bg-[#F2EFE8] rounded p-2 flex items-center justify-center overflow-hidden [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full"
+                        dangerouslySetInnerHTML={{ __html: rec.thumbSvg }}
+                      />
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-mono text-stone-500">No. {rec.spec.catalogNo}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLibrary((prev) => prev.map((x) => (x.id === rec.id ? { ...x, favorite: !x.favorite } : x)));
+                          }}
+                          className="text-amber-600"
+                        >
+                          <Star className={`w-3.5 h-3.5 ${rec.favorite ? 'fill-amber-500' : ''}`} />
+                        </button>
+                      </div>
+                      <div className="text-xs font-medium truncate">{rec.spec.name}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'lineage' && (
+            <div className="flex-1 overflow-y-auto p-5 max-w-4xl space-y-3">
+              <div>
+                <h2 className="font-serif text-lg">Exchange Lineage & Copy Drift</h2>
+                <p className="text-xs text-stone-500">
+                  Generate hand-copied children with small unit/rotation mutations or export an instruction-only handoff JSON.
+                </p>
+              </div>
+              {library.length === 0 ? (
+                <p className="text-xs text-stone-500 font-serif">Generate at least one pattern first to build a lineage tree.</p>
+              ) : (
+                library.map((rec) => (
+                  <div
+                    key={rec.id}
+                    className={`bg-white border border-stone-200 rounded p-3 flex items-center justify-between gap-3 text-xs ${
+                      rec.spec.parentId ? 'ml-8 border-l-4 border-l-stone-400' : ''
+                    }`}
+                  >
+                    <div>
+                      <div className="font-mono text-[10px] text-stone-500">
+                        No. {rec.spec.catalogNo} {rec.spec.parentId ? '· Child Copy' : '· Root Pattern'}
+                      </div>
+                      <div className="font-medium">{rec.spec.name}</div>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleMakeDriftCopies(rec.spec)}
+                        className="px-2.5 py-1 bg-stone-900 text-white rounded text-[11px]"
+                      >
+                        + 3 Drift Copies
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadFile(
+                            `handoff-no-${rec.spec.catalogNo}.json`,
+                            JSON.stringify(
+                              {
+                                format: 'pattern-recipes-handoff-v1',
+                                parentId: rec.id,
+                                parentCatalogNo: rec.spec.catalogNo,
+                                parentName: rec.spec.name,
+                                recipeText: rec.spec.recipeText,
+                              },
+                              null,
+                              2
+                            ),
+                            'application/json'
+                          )
+                        }
+                        className="px-2.5 py-1 border border-stone-300 bg-white rounded text-[11px]"
+                      >
+                        Instruction Handoff
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {tab === 'sources' && (
+            <div className="flex-1 overflow-y-auto p-5 max-w-4xl space-y-5">
+              <div>
+                <h2 className="font-serif text-lg">Archival Sources & Fellowship Bibliography</h2>
+                <p className="text-xs text-stone-500">Add Winterthur Library clippings or objects and generate cited patterns directly from them.</p>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newSrc.title.trim()) return;
+                  setSources((prev) => [{ id: `src_${Date.now()}`, ...newSrc }, ...prev]);
+                  setNewSrc({ title: '', callNumber: '', repository: 'Winterthur Library', transcription: '' });
+                }}
+                className="bg-white border border-stone-200 rounded p-4 space-y-2.5 text-xs"
+              >
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    required
+                    placeholder="Source title"
+                    value={newSrc.title}
+                    onChange={(e) => setNewSrc((s) => ({ ...s, title: e.target.value }))}
+                    className="border border-stone-300 rounded px-2.5 py-1.5"
+                  />
+                  <input
+                    placeholder="Call number (e.g. Doc. 440)"
+                    value={newSrc.callNumber}
+                    onChange={(e) => setNewSrc((s) => ({ ...s, callNumber: e.target.value }))}
+                    className="border border-stone-300 rounded px-2.5 py-1.5 font-mono"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  placeholder="Transcription of written rules…"
+                  value={newSrc.transcription}
+                  onChange={(e) => setNewSrc((s) => ({ ...s, transcription: e.target.value }))}
+                  className="w-full border border-stone-300 rounded px-2.5 py-1.5 font-serif"
+                />
+                <button type="submit" className="px-3 py-1.5 bg-stone-900 text-white rounded text-xs">
+                  Add Source
+                </button>
+              </form>
+              <div className="space-y-2.5">
+                {sources.map((src) => (
+                  <div key={src.id} className="bg-white border border-stone-200 rounded p-4 text-xs space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-serif text-sm font-medium">{src.title}</div>
+                        <div className="font-mono text-[11px] text-stone-500">
+                          {[src.repository, src.callNumber].filter(Boolean).join(' · ')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleGenerateBatch({
+                            count: 4,
+                            seedPrefix: src.id,
+                            blockId: src.presetBlock || 'olympia',
+                            setting: src.presetSetting || 'fence-rail',
+                            source: src,
+                          });
+                          setTab('gallery');
+                        }}
+                        className="px-2.5 py-1 bg-stone-900 text-white rounded text-[11px] shrink-0"
+                      >
+                        Generate 4 from Source
+                      </button>
+                    </div>
+                    {src.transcription && (
+                      <p className="font-serif italic text-stone-600 border-l-2 border-stone-200 pl-2.5">
+                        “{src.transcription}”
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
