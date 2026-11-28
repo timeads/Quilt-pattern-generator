@@ -650,6 +650,43 @@ function loadSavedPalettes() {
   }
 }
 
+// The gallery is kept in this browser. Thumbnails are redrawn from each spec on load
+// (they're deterministic), so only the specs are stored.
+const LIBRARY_KEY = 'prs.library.v1';
+
+function thumbFor(spec) {
+  return renderSvgString(spec, applyChaos(buildSettingShapes(spec), spec), 'flat', false, false);
+}
+
+function loadLibrary() {
+  try {
+    const v = JSON.parse(localStorage.getItem(LIBRARY_KEY) || 'null');
+    const recs = Array.isArray(v?.records) ? v.records : [];
+    return recs
+      .filter((r) => r && r.id && r.spec)
+      .map((r) => {
+        try {
+          return { id: r.id, spec: r.spec, favorite: !!r.favorite, constraints: r.constraints, thumbSvg: thumbFor(r.spec) };
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function saveLibrary(library) {
+  try {
+    const records = library.map(({ id, spec, favorite, constraints }) => ({ id, spec, favorite, constraints }));
+    localStorage.setItem(LIBRARY_KEY, JSON.stringify({ version: 1, records }));
+    return true;
+  } catch {
+    return false; // private mode or storage full: keep working in memory
+  }
+}
+
 const RUG_PRESETS = [
   { label: '24×36', w: 24, h: 36, shape: 'rect' },
   { label: '36×48', w: 36, h: 48, shape: 'rect' },
@@ -1477,9 +1514,44 @@ export default function PatternRecipesStudio() {
   const [instructionsOnly, setInstructionsOnly] = useState(false);
 
   // Library, Lineage & Sources state
-  const [catalogSeq, setCatalogSeq] = useState(1001);
-  const [library, setLibrary] = useState([]);
   const [activeId, setActiveId] = useState(null);
+  const [library, setLibrary] = useState(loadLibrary);
+  // Continue numbering after the highest saved pattern so ids never collide
+  const [catalogSeq, setCatalogSeq] = useState(() =>
+    library.reduce((m, r) => Math.max(m, (Number(r.spec.catalogNo) || 0) + 1), 1001)
+  );
+  const [storageOk, setStorageOk] = useState(true);
+  const [lastTrashed, setLastTrashed] = useState(null); // { recs, at } for Undo
+
+  useEffect(() => {
+    setStorageOk(saveLibrary(library));
+  }, [library]);
+
+  useEffect(() => {
+    if (!lastTrashed) return undefined;
+    const t = setTimeout(() => setLastTrashed(null), 7000);
+    return () => clearTimeout(t);
+  }, [lastTrashed]);
+
+  const trashRecord = (rec) => {
+    const index = library.findIndex((x) => x.id === rec.id);
+    if (index < 0) return;
+    setLibrary((prev) => prev.filter((x) => x.id !== rec.id));
+    if (activeId === rec.id) setActiveId(null);
+    setLastTrashed({ recs: [{ rec, index }], at: Date.now() });
+  };
+
+  const undoTrash = () => {
+    if (!lastTrashed) return;
+    setLibrary((prev) => {
+      const next = [...prev];
+      for (const { rec, index } of [...lastTrashed.recs].sort((a, b) => a.index - b.index)) {
+        if (!next.some((x) => x.id === rec.id)) next.splice(Math.min(index, next.length), 0, rec);
+      }
+      return next;
+    });
+    setLastTrashed(null);
+  };
   const [filterMode, setFilterMode] = useState('all');
   const [filterFav, setFilterFav] = useState(false);
   const [sources, setSources] = useState(INITIAL_SOURCES);
@@ -2321,16 +2393,32 @@ export default function PatternRecipesStudio() {
                       />
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="font-mono text-stone-500">No. {rec.spec.catalogNo}</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setLibrary((prev) => prev.map((x) => (x.id === rec.id ? { ...x, favorite: !x.favorite } : x)));
-                          }}
-                          className="text-amber-600"
-                        >
-                          <Star className={`w-3.5 h-3.5 ${rec.favorite ? 'fill-amber-500' : ''}`} />
-                        </button>
+                        <span className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLibrary((prev) => prev.map((x) => (x.id === rec.id ? { ...x, favorite: !x.favorite } : x)));
+                            }}
+                            className="p-1 text-amber-600"
+                            title={rec.favorite ? 'Remove from favorites' : 'Add to favorites'}
+                            aria-label={rec.favorite ? `Unfavorite ${rec.spec.name}` : `Favorite ${rec.spec.name}`}
+                          >
+                            <Star className={`w-3.5 h-3.5 ${rec.favorite ? 'fill-amber-500' : ''}`} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              trashRecord(rec);
+                            }}
+                            className="p-1 text-stone-400 hover:text-red-700"
+                            title="Delete this design"
+                            aria-label={`Delete ${rec.spec.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </span>
                       </div>
                       <div className="text-xs font-medium truncate">{rec.spec.name}</div>
                     </div>
@@ -2483,6 +2571,23 @@ export default function PatternRecipesStudio() {
           )}
         </main>
       </div>
+
+      {lastTrashed && (
+        <div
+          role="status"
+          className="fixed z-50 left-1/2 -translate-x-1/2 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-6 bg-stone-900 text-white text-sm rounded-lg shadow-lg pl-4 pr-1 py-1 flex items-center gap-3"
+        >
+          <span>Design deleted</span>
+          <button type="button" onClick={undoTrash} className="px-3 py-1.5 rounded font-semibold text-amber-300 hover:bg-white/10">
+            Undo
+          </button>
+        </div>
+      )}
+      {!storageOk && (
+        <div className="shrink-0 bg-amber-50 border-t border-amber-200 text-amber-900 text-xs px-4 py-2">
+          This browser isn't letting the gallery save (private browsing or storage full), so designs will be lost when the page closes.
+        </div>
+      )}
 
       {/* Phones: bottom tab bar */}
       <nav className="md:hidden shrink-0 grid grid-cols-4 border-t border-stone-300 bg-[#FAF8F4] pb-[env(safe-area-inset-bottom)]">
