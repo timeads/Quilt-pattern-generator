@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase, mergeLibraries, fetchRemote, pushRows } from './cloud.js';
 import CutsApp from './cuts/CutsApp.jsx';
 import Gallery from './Gallery.jsx';
+import IsoApp from './iso/IsoApp.jsx';
 import { useSyncedCollection } from './useSyncedCollection.js';
 import {
   BookOpen,
@@ -19,6 +20,7 @@ import {
   Trash2,
   Scissors,
   Images,
+  Box,
   Cloud,
   CloudOff,
   LogOut,
@@ -1511,7 +1513,7 @@ export default function PatternRecipesStudio() {
   const [generator, setGenerator] = useState(() => {
     try {
       const v = localStorage.getItem('prs.generator');
-      return v === 'cuts' || v === 'gallery' ? v : 'quilt';
+      return v === 'cuts' || v === 'iso' || v === 'gallery' ? v : 'quilt';
     } catch {
       return 'quilt';
     }
@@ -1577,6 +1579,10 @@ export default function PatternRecipesStudio() {
   const [session, setSession] = useState(null);
   const cutsLib = useSyncedCollection({ storageKey: 'prs.cuts.v1', table: 'cut_library', session });
   const cutDesigns = useMemo(() => cutsLib.items.filter((r) => r.spec.type === 'design'), [cutsLib.items]);
+  const isoLib = useSyncedCollection({ storageKey: 'prs.iso.v1', table: 'iso_library', session });
+  const isoDesigns = useMemo(() => isoLib.items.filter((r) => r.spec.type === 'iso'), [isoLib.items]);
+  const [isoIntent, setIsoIntent] = useState(null);
+  const clearIsoIntent = useCallback(() => setIsoIntent(null), []);
   const [cutsIntent, setCutsIntent] = useState(null);
   const clearCutsIntent = useCallback(() => setCutsIntent(null), []);
   const [notice, setNotice] = useState(null);
@@ -1951,7 +1957,8 @@ export default function PatternRecipesStudio() {
             {[
               { id: 'quilt', label: 'Quilt', short: 'Quilt', icon: Grid },
               { id: 'cuts', label: 'Paper Cuts', short: 'Cuts', icon: Scissors },
-              { id: 'gallery', label: `Gallery ${library.length + cutDesigns.length}`, short: 'Gallery', icon: Images },
+              { id: 'iso', label: 'Isometric', short: 'Iso', icon: Box },
+              { id: 'gallery', label: `Gallery ${library.length + cutDesigns.length + isoDesigns.length}`, short: 'Gallery', icon: Images },
             ].map(({ id, label, short, icon: Icon }) => (
               <button
                 key={id}
@@ -2032,6 +2039,11 @@ export default function PatternRecipesStudio() {
         <Gallery
           quilts={library}
           cutDesigns={cutDesigns}
+          isoDesigns={isoDesigns}
+          onOpenIso={(rec) => { setIsoIntent({ record: rec }); setGenerator('iso'); }}
+          onFavIso={(id, favorite) => isoLib.update(id, { favorite })}
+          onTrashIso={(id) => isoLib.remove([id])}
+          onRestoreIso={isoLib.restore}
           onOpenQuilt={selectRecord}
           onFavQuilt={(id) => setLibrary((prev) => prev.map((x) => (x.id === id ? { ...x, favorite: !x.favorite, updatedAt: Date.now() } : x)))}
           onTrashQuilt={trashRecord}
@@ -2041,6 +2053,15 @@ export default function PatternRecipesStudio() {
           onMoreLike={(spec) => { setCutsIntent({ view: 'generate', template: spec }); setGenerator('cuts'); }}
           onGoQuilt={() => setGenerator('quilt')}
           onGoCuts={() => setGenerator('cuts')}
+          onGoIso={() => setGenerator('iso')}
+        />
+      ) : generator === 'iso' ? (
+        <IsoApp
+          lib={isoLib}
+          palettes={allPalettes}
+          intent={isoIntent}
+          onIntentDone={clearIsoIntent}
+          onKept={(n, updated) => setNotice({ text: updated ? 'Updated in the Gallery' : n > 1 ? `${n} shapes kept in the Gallery` : 'Kept in the Gallery' })}
         />
       ) : generator === 'cuts' ? (
         <CutsApp

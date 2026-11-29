@@ -1,12 +1,16 @@
 // One gallery for both generators: quilt patterns and kept paper-cut designs.
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Grid, Repeat, Scissors, Star, Trash2, X } from 'lucide-react';
+import { Box, Download, Grid, Repeat, Scissors, Star, Trash2, X } from 'lucide-react';
+import { isoSvg } from './iso/render.js';
 import { designSvg } from './cuts/compose.js';
 import { downloadText } from './download.js';
 
 const seg = (on) => `px-3 py-1.5 text-xs ${on ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`;
 
-export default function Gallery({ quilts, cutDesigns, onOpenQuilt, onFavQuilt, onTrashQuilt, onFavCut, onTrashCut, onRestoreCut, onMoreLike, onGoQuilt, onGoCuts }) {
+export default function Gallery({
+  quilts, cutDesigns, isoDesigns = [], onOpenQuilt, onFavQuilt, onTrashQuilt, onFavCut, onTrashCut, onRestoreCut,
+  onOpenIso, onFavIso, onTrashIso, onRestoreIso, onMoreLike, onGoQuilt, onGoCuts, onGoIso,
+}) {
   const [kind, setKind] = useState('all');
   const [favOnly, setFavOnly] = useState(false);
   const [open, setOpen] = useState(null); // paper-cut detail
@@ -22,28 +26,36 @@ export default function Gallery({ quilts, cutDesigns, onOpenQuilt, onFavQuilt, o
   const items = useMemo(() => {
     const q = quilts.map((r) => ({ kind: 'quilt', id: r.id, rec: r, fav: !!r.favorite, at: r.spec.createdAt || r.updatedAt || 0 }));
     const c = cutDesigns.map((r) => ({ kind: 'cut', id: r.id, rec: r, fav: !!r.favorite, at: r.spec.createdAt || r.updatedAt || 0 }));
-    return [...q, ...c]
+    const s = isoDesigns.map((r) => ({ kind: 'iso', id: r.id, rec: r, fav: !!r.favorite, at: r.spec.createdAt || r.updatedAt || 0 }));
+    return [...q, ...c, ...s]
       .filter((x) => kind === 'all' || x.kind === kind)
       .filter((x) => !favOnly || x.fav)
       .sort((a, b) => b.at - a.at);
-  }, [quilts, cutDesigns, kind, favOnly]);
+  }, [quilts, cutDesigns, isoDesigns, kind, favOnly]);
 
   const trashCut = (id) => {
     const removed = onTrashCut(id);
-    if (removed?.length) setUndo({ removed });
+    if (removed?.length) setUndo({ removed, kind: 'cut' });
     setOpen(null);
   };
-
-  const empty = !quilts.length && !cutDesigns.length;
+  const trashIso = (id) => {
+    const removed = onTrashIso(id);
+    if (removed?.length) setUndo({ removed, kind: 'iso' });
+  };
+  const total = quilts.length + cutDesigns.length + isoDesigns.length;
+  const empty = !total;
+  const thumb = (x) => (x.kind === 'quilt' ? x.rec.thumbSvg : x.kind === 'cut' ? designSvg(x.rec.spec) : isoSvg(x.rec.spec));
+  const openItem = (x) => (x.kind === 'quilt' ? onOpenQuilt(x.rec) : x.kind === 'cut' ? setOpen(x.rec) : onOpenIso(x.rec));
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       <div className="shrink-0 px-3 md:px-4 py-2.5 border-b border-stone-300 bg-[#FAF8F4] flex flex-wrap items-center gap-2 md:gap-3 text-xs">
-        <div className="flex border border-stone-300 rounded overflow-hidden">
+        <div className="flex flex-wrap border border-stone-300 rounded overflow-hidden">
           {[
-            ['all', `All ${quilts.length + cutDesigns.length}`],
+            ['all', `All ${total}`],
             ['quilt', `Quilt ${quilts.length}`],
             ['cut', `Paper cuts ${cutDesigns.length}`],
+            ['iso', `Isometric ${isoDesigns.length}`],
           ].map(([id, label]) => (
             <button key={id} type="button" onClick={() => setKind(id)} className={seg(kind === id)}>{label}</button>
           ))}
@@ -63,10 +75,11 @@ export default function Gallery({ quilts, cutDesigns, onOpenQuilt, onFavQuilt, o
         {empty ? (
           <div className="max-w-md mx-auto text-center py-16 space-y-3 text-stone-600">
             <p className="font-serif text-lg text-stone-900">Nothing here yet</p>
-            <p className="text-sm">Quilt patterns you generate and paper-cut designs you keep (♥) all collect here.</p>
-            <div className="flex justify-center gap-2">
+            <p className="text-sm">Quilt patterns you generate, and paper-cut and isometric designs you keep (♥), all collect here.</p>
+            <div className="flex flex-wrap justify-center gap-2">
               <button type="button" onClick={onGoQuilt} className="px-3 py-2 rounded border border-stone-300 bg-white text-xs flex items-center gap-1.5"><Grid className="w-3.5 h-3.5" /> Quilt generator</button>
               <button type="button" onClick={onGoCuts} className="px-3 py-2 rounded border border-stone-300 bg-white text-xs flex items-center gap-1.5"><Scissors className="w-3.5 h-3.5" /> Paper cuts</button>
+              <button type="button" onClick={onGoIso} className="px-3 py-2 rounded border border-stone-300 bg-white text-xs flex items-center gap-1.5"><Box className="w-3.5 h-3.5" /> Isometric</button>
             </div>
           </div>
         ) : items.length === 0 ? (
@@ -76,25 +89,27 @@ export default function Gallery({ quilts, cutDesigns, onOpenQuilt, onFavQuilt, o
             {items.map((x) => (
               <div
                 key={x.id}
-                onClick={() => (x.kind === 'quilt' ? onOpenQuilt(x.rec) : setOpen(x.rec))}
+                onClick={() => openItem(x)}
                 className="cursor-pointer bg-white border border-stone-200 hover:border-stone-500 rounded p-2.5 flex flex-col gap-2"
               >
                 <div className="relative aspect-square bg-[#F2EFE8] rounded">
                   <div
                     className="absolute inset-2 flex items-center justify-center [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full"
-                    dangerouslySetInnerHTML={{ __html: x.kind === 'quilt' ? x.rec.thumbSvg : designSvg(x.rec.spec) }}
+                    dangerouslySetInnerHTML={{ __html: thumb(x) }}
                   />
                   <span className="absolute top-1.5 left-1.5 text-[10px] px-1.5 py-0.5 rounded bg-white/90 border border-stone-200 flex items-center gap-1 text-stone-600">
-                    {x.kind === 'quilt' ? <Grid className="w-3 h-3" /> : <Scissors className="w-3 h-3" />}
-                    {x.kind === 'quilt' ? 'Quilt' : 'Paper cut'}
+                    {x.kind === 'quilt' ? <Grid className="w-3 h-3" /> : x.kind === 'cut' ? <Scissors className="w-3 h-3" /> : <Box className="w-3 h-3" />}
+                    {x.kind === 'quilt' ? 'Quilt' : x.kind === 'cut' ? 'Paper cut' : 'Isometric'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-1 text-[11px]">
                   <span className="min-w-0 truncate">
                     {x.kind === 'quilt' ? (
                       <><span className="font-mono text-stone-500">No. {x.rec.spec.catalogNo}</span> <span className="font-medium">{x.rec.spec.name}</span></>
-                    ) : (
+                    ) : x.kind === 'cut' ? (
                       <span className="text-stone-600">{x.rec.spec.from ? 'Variation' : x.rec.spec.learned ? 'Your style' : 'Design'} · {new Date(x.at).toLocaleDateString()}</span>
+                    ) : (
+                      <span className="text-stone-600">{x.rec.spec.blocks?.length || 0} blocks · {new Date(x.at).toLocaleDateString()}</span>
                     )}
                   </span>
                   <span className="flex items-center shrink-0">
@@ -103,7 +118,8 @@ export default function Gallery({ quilts, cutDesigns, onOpenQuilt, onFavQuilt, o
                       onClick={(e) => {
                         e.stopPropagation();
                         if (x.kind === 'quilt') onFavQuilt(x.id);
-                        else onFavCut(x.id, !x.fav);
+                        else if (x.kind === 'cut') onFavCut(x.id, !x.fav);
+                        else onFavIso(x.id, !x.fav);
                       }}
                       className="p-1 text-amber-600"
                       aria-label={x.fav ? 'Remove from favourites' : 'Add to favourites'}
@@ -116,7 +132,8 @@ export default function Gallery({ quilts, cutDesigns, onOpenQuilt, onFavQuilt, o
                       onClick={(e) => {
                         e.stopPropagation();
                         if (x.kind === 'quilt') onTrashQuilt(x.rec);
-                        else trashCut(x.id);
+                        else if (x.kind === 'cut') trashCut(x.id);
+                        else trashIso(x.id);
                       }}
                       className="p-1 text-stone-400 hover:text-red-700"
                       aria-label="Delete this design"
@@ -166,7 +183,7 @@ export default function Gallery({ quilts, cutDesigns, onOpenQuilt, onFavQuilt, o
       {undo && (
         <div role="status" className="fixed z-50 left-1/2 -translate-x-1/2 bottom-[calc(1.5rem+env(safe-area-inset-bottom))] bg-stone-900 text-white text-sm rounded-lg shadow-lg pl-4 pr-1 py-1 flex items-center gap-3">
           <span>Design deleted</span>
-          <button type="button" onClick={() => { onRestoreCut(undo.removed); setUndo(null); }} className="px-3 py-1.5 rounded font-semibold text-amber-300 hover:bg-white/10">Undo</button>
+          <button type="button" onClick={() => { (undo.kind === 'iso' ? onRestoreIso : onRestoreCut)(undo.removed); setUndo(null); }} className="px-3 py-1.5 rounded font-semibold text-amber-300 hover:bg-white/10">Undo</button>
         </div>
       )}
     </div>
