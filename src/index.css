@@ -28,3 +28,216 @@ body {
   overscroll-behavior: none;
   touch-action: manipulation;
 }
+
+/* ───────────────── Theme: bold modern maker ─────────────────
+   Each generator has its own colour. The app root carries data-gen, and the
+   left panels, primary buttons and active tabs all pick it up. */
+:root {
+  --ink: #141518;
+  --sun: #ffc43d;
+  --page: #eef0ea;
+  --gen: #0e5e6f;
+  --gen-fg: #ffffff;
+  --gen-soft: #d7ecec;
+  --gen-sel: #ffc43d;
+  --gen-sel-fg: #141518;
+  --cta: #ffc43d;
+  --cta-fg: #141518;
+}
+[data-gen='cuts'] {
+  --gen: #c2285a;
+  --gen-soft: #fbe0e7;
+}
+[data-gen='iso'] {
+  --gen: #ffc43d;
+  --gen-fg: #141518;
+  --gen-soft: #fff1cc;
+  --gen-sel: #141518;
+  --gen-sel-fg: #ffffff;
+  --cta: #141518;
+  --cta-fg: #ffc43d;
+}
+[data-gen='gallery'] {
+  --gen: #141518;
+  --gen-soft: #e1e5dd;
+}
+
+body {
+  background: var(--page);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+body .font-serif {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+/* Running text set in the old serif reads as plain body copy */
+body p.font-serif {
+  font-family: 'Onest', ui-sans-serif, sans-serif;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+body .font-mono {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+input[type='range'],
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--gen);
+}
+
+/* Chunky buttons */
+.btn-cta {
+  background: var(--cta);
+  color: var(--cta-fg);
+  border: 2px solid var(--ink);
+  border-radius: 1rem;
+  box-shadow: 3px 3px 0 var(--ink);
+  font-family: 'Bricolage Grotesque', 'Onest', sans-serif;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.btn-cta:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 var(--ink);
+}
+.btn-cta:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--ink);
+}
+.btn-cta:disabled {
+  opacity: 0.55;
+  box-shadow: none;
+}
+.card {
+  background: #fff;
+  border: 2px solid var(--ink);
+  border-radius: 1.5rem;
+}
+.eyebrow {
+  font-family: 'Bricolage Grotesque', 'Onest', sans-serif;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* Generator pills in the header */
+.gen-pill {
+  border: 2px solid var(--pill, var(--ink));
+  background: #fff;
+  color: var(--ink);
+  border-radius: 0.9rem;
+  font-weight: 600;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.gen-pill:hover {
+  transform: translate(-1px, -1px);
+}
+.gen-pill[aria-selected='true'] {
+  background: var(--pill-bg, var(--ink));
+  color: var(--pill-fg, #fff);
+  border-color: var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+
+/* Sub-tabs (Studio / Lineage, Import / Cuts / Generate …) */
+.sub-tab {
+  border-radius: 999px;
+  padding: 0.4rem 0.85rem;
+  font-weight: 600;
+  color: var(--ink);
+  background: rgb(255 255 255 / 0.7);
+  border: 2px solid transparent;
+}
+.sub-tab:hover {
+  background: #fff;
+}
+.sub-tab[aria-current='true'],
+.sub-tab[aria-selected='true'] {
+  background: var(--ink);
+  color: #fff;
+}
+
+/* ── Left panels take the generator colour ── */
+.gen-panel.gen-panel {
+  background: var(--gen);
+  color: var(--gen-fg);
+}
+.gen-panel .text-stone-400,
+.gen-panel .text-stone-500,
+.gen-panel .text-stone-600 {
+  color: color-mix(in srgb, var(--gen-fg) 74%, transparent);
+}
+.gen-panel .text-stone-700,
+.gen-panel .text-stone-800,
+.gen-panel .text-stone-900 {
+  color: var(--gen-fg);
+}
+.gen-panel .border-stone-100,
+.gen-panel .border-stone-200,
+.gen-panel .border-stone-300 {
+  border-color: color-mix(in srgb, var(--gen-fg) 24%, transparent);
+}
+.gen-panel .bg-white,
+.gen-panel .bg-white\/70,
+.gen-panel .bg-white\/90,
+.gen-panel .bg-stone-50 {
+  background: color-mix(in srgb, var(--gen-fg) 13%, transparent);
+  color: var(--gen-fg);
+}
+.gen-panel .bg-stone-100,
+.gen-panel .hover\:bg-stone-100:hover,
+.gen-panel .hover\:bg-stone-50:hover {
+  background: color-mix(in srgb, var(--gen-fg) 22%, transparent);
+}
+.gen-panel .bg-stone-900,
+.gen-panel .bg-stone-800 {
+  background: var(--gen-sel);
+  color: var(--gen-sel-fg);
+}
+.gen-panel .border-stone-900 {
+  border-color: var(--gen-sel);
+}
+.gen-panel .bg-stone-900 .text-stone-500,
+.gen-panel .bg-stone-900 .text-stone-400 {
+  color: color-mix(in srgb, var(--gen-sel-fg) 70%, transparent);
+}
+.gen-panel.gen-panel :is(input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='color']), select, textarea) {
+  background: #fff;
+  color: var(--ink);
+  border-color: transparent;
+}
+.gen-panel .uppercase {
+  font-family: 'Bricolage Grotesque', 'Onest', sans-serif;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+.gen-panel input[type='range'],
+.gen-panel input[type='checkbox'] {
+  accent-color: var(--gen-sel);
+}
+.gen-panel .btn-cta {
+  color: var(--cta-fg);
+  background: var(--cta);
+}
+.gen-panel :is(.text-red-600, .text-red-700) {
+  color: var(--gen-fg);
+  text-decoration: underline;
+}
+body .uppercase.tracking-wider,
+body .uppercase.tracking-wide {
+  font-family: 'Bricolage Grotesque', 'Onest', sans-serif;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+}
+@media (max-width: 640px) {
+  .sub-tab {
+    padding: 0.35rem 0.7rem;
+  }
+}

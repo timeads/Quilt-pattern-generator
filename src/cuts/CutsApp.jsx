@@ -12,10 +12,10 @@ import { buildProfile, guessBackground, makeReference, variationsOf } from './st
 const uid = () => Math.random().toString(36).slice(2, 10);
 
 
-const btn = 'px-3 py-2 rounded border text-xs flex items-center justify-center gap-1.5';
+const btn = 'px-3 py-2 rounded-xl border-2 font-semibold text-xs flex items-center justify-center gap-1.5';
 const btnDark = `${btn} bg-stone-900 text-white border-stone-900 disabled:opacity-50`;
 const btnLight = `${btn} bg-white text-stone-800 border-stone-300 hover:bg-stone-100 disabled:opacity-50`;
-const seg = (on) => `px-3 py-1.5 text-xs ${on ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`;
+const seg = (on) => `px-3 py-1.5 text-xs font-semibold ${on ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`;
 
 export default function CutsApp({ lib, palettes, intent, onIntentDone, onKept }) {
   const [view, setView] = useState('collection');
@@ -82,15 +82,14 @@ export default function CutsApp({ lib, palettes, intent, onIntentDone, onKept })
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="shrink-0 border-b border-stone-300 bg-[#FAF8F4] px-3 md:px-5 py-2 grid grid-cols-5 gap-1 md:flex md:items-center md:gap-2">
+      <div className="shrink-0 px-3 md:px-5 pb-2 grid grid-cols-5 gap-1 md:flex md:items-center md:gap-1.5">
         {tabs.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             type="button"
             onClick={() => setView(id)}
-            className={`min-w-0 px-1 md:px-3 py-1.5 rounded border text-[11px] md:text-xs flex items-center justify-center gap-1.5 whitespace-nowrap ${
-              view === id ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-700 border-stone-300'
-            }`}
+            aria-current={view === id ? 'true' : undefined}
+            className="sub-tab min-w-0 !px-1 md:!px-3.5 text-[11px] md:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap"
           >
             <Icon className="hidden sm:block w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{label}</span>
@@ -316,7 +315,7 @@ function ImportView({ existing, onAdd }) {
   if (!photo) {
     return (
       <div className="max-w-2xl mx-auto space-y-4">
-        <div className="bg-white border border-stone-200 rounded p-5 space-y-3">
+        <div className="card p-5 space-y-3">
           <h2 className="font-serif text-lg">Import paper cuts</h2>
           <p className="text-sm text-stone-600">
             Photograph your cuts laid flat on a plain surface (your cutting mat is fine), with a little space between pieces. Each
@@ -340,7 +339,7 @@ function ImportView({ existing, onAdd }) {
 
   return (
     <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-[1fr_280px] gap-4">
-      <div className="bg-white border border-stone-200 rounded p-2">
+      <div className="card p-2">
         <svg
           ref={svgRef}
           viewBox={`0 0 ${photo.w} ${photo.h}`}
@@ -370,7 +369,7 @@ function ImportView({ existing, onAdd }) {
         </svg>
       </div>
       <div className="space-y-3 text-xs">
-        <div className="bg-white border border-stone-200 rounded p-3 space-y-3">
+        <div className="card p-3 space-y-3">
           <div className="font-serif text-base">{busy || `${selected.length} of ${pieces.length} pieces selected`}</div>
           <p className="text-stone-500">Tap a piece to include or leave it out. Dashed outlines are left out.</p>
           <div className="space-y-1">
@@ -406,7 +405,7 @@ function ImportView({ existing, onAdd }) {
 function CutCard({ cut, selected, onToggle, onTrash, actions }) {
   return (
     <div className={`bg-white border rounded p-2 flex flex-col gap-1.5 ${selected ? 'border-stone-900 ring-1 ring-stone-900' : 'border-stone-200'}`}>
-      <button type="button" onClick={onToggle} className="h-28 md:h-32 bg-[#F2EFE8] rounded p-2" aria-pressed={!!selected} aria-label={`Select ${cut.name}`}>
+      <button type="button" onClick={onToggle} className="h-28 md:h-32 bg-gen-soft rounded p-2" aria-pressed={!!selected} aria-label={`Select ${cut.name}`}>
         <span className="block w-full h-full" dangerouslySetInnerHTML={{ __html: cutSvg(cut) }} />
       </button>
       <div className="flex items-center justify-between gap-1 text-[11px]">
@@ -452,7 +451,7 @@ function CollectionView({ cuts, onTrash, onAdd, onImport, onEdit }) {
 
   return (
     <div className="max-w-6xl mx-auto space-y-4">
-      <div className="bg-white border border-stone-200 rounded p-3 flex flex-wrap items-center gap-2 text-xs">
+      <div className="card p-3 flex flex-wrap items-center gap-2 text-xs">
         <div className="flex border border-stone-300 rounded overflow-hidden">
           {[['all', 'All'], ['photo', 'From photos'], ['generated', 'Generated']].map(([id, label]) => (
             <button key={id} type="button" onClick={() => setFilter(id)} className={seg(filter === id)}>{label}</button>
@@ -470,7 +469,7 @@ function CollectionView({ cuts, onTrash, onAdd, onImport, onEdit }) {
         )}
       </div>
 
-      <div className="bg-white border border-stone-200 rounded p-3 space-y-2 text-xs">
+      <div className="card p-3 space-y-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <Shapes className="w-4 h-4" />
           <span className="font-medium">Make new shapes</span>
@@ -492,7 +491,7 @@ function CollectionView({ cuts, onTrash, onAdd, onImport, onEdit }) {
                   key={c.id}
                   type="button"
                   onClick={() => setCandidates((cs) => cs.map((x) => (x.id === c.id ? { ...x, keep: !x.keep } : x)))}
-                  className={`relative h-24 bg-[#F2EFE8] rounded p-1.5 border ${c.keep ? 'border-stone-900' : 'border-transparent opacity-40'}`}
+                  className={`relative h-24 bg-gen-soft rounded p-1.5 border ${c.keep ? 'border-stone-900' : 'border-transparent opacity-40'}`}
                   title={c.name}
                   aria-pressed={c.keep}
                 >
@@ -606,7 +605,7 @@ function GenerateView({ cuts, palettes, profile, template, clearTemplate, design
       {template ? (
         <div className="bg-white border border-stone-900 rounded p-3 md:p-4 text-xs space-y-3">
           <div className="flex items-center gap-3">
-            <div className="relative w-16 h-16 shrink-0 bg-[#F7F4EE] rounded">
+            <div className="relative w-16 h-16 shrink-0 bg-[#F4F6F1] rounded">
               <div className="absolute inset-1" dangerouslySetInnerHTML={{ __html: designSvg(template) }} />
             </div>
             <div className="min-w-0 flex-1">
@@ -644,7 +643,7 @@ function GenerateView({ cuts, palettes, profile, template, clearTemplate, design
           </div>
         </div>
       ) : (
-        <div className="bg-white border border-stone-200 rounded p-3 md:p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <div className="card p-3 md:p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div className="md:col-span-2 space-y-1">
             <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Style</div>
             <div className="flex flex-wrap items-center gap-2">
@@ -683,7 +682,7 @@ function GenerateView({ cuts, palettes, profile, template, clearTemplate, design
             <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="border border-stone-300 rounded px-2 py-2 bg-white" aria-label="How many designs">
               {[6, 12, 24, 48].map((n) => <option key={n} value={n}>{n} designs</option>)}
             </select>
-            <button type="button" onClick={generate} disabled={!pool.length} className={`${btnDark} flex-1 py-2.5 text-sm`}>
+            <button type="button" onClick={generate} disabled={!pool.length} className="btn-cta flex-1 py-2.5 text-base flex items-center justify-center gap-2">
               <Sparkles className="w-4 h-4" /> Generate designs
             </button>
           </div>
@@ -738,8 +737,8 @@ function Seg({ value, set, options, label }) {
 
 function DesignCard({ design, label, saved, onSave, onDownload, onTrash, onEdit }) {
   return (
-    <div className="bg-white border border-stone-200 rounded p-2 flex flex-col gap-1.5">
-      <div className="relative aspect-square bg-[#F7F4EE] rounded">
+    <div className="bg-white border-2 border-transparent hover:border-stone-900 rounded-2xl p-2 flex flex-col gap-1.5 transition-colors">
+      <div className="relative aspect-square bg-[#F4F6F1] rounded">
         <div className="absolute inset-2" dangerouslySetInnerHTML={{ __html: designSvg(design) }} />
       </div>
       <div className="flex items-center justify-between text-[11px]">
@@ -810,7 +809,7 @@ function Bars({ data, labels }) {
 function StyleSummary({ profile }) {
   if (!profile) {
     return (
-      <div className="bg-white border border-stone-200 rounded p-4 text-xs text-stone-600 space-y-1">
+      <div className="card p-4 text-xs text-stone-600 space-y-1">
         <div className="flex items-center gap-2 font-serif text-base text-stone-900"><Brain className="w-4 h-4" /> Your style</div>
         <p>Nothing to learn from yet. Add images of your own finished pieces below, and keep (♥) designs you like when generating. The generator will copy what they have in common.</p>
       </div>
@@ -818,7 +817,7 @@ function StyleSummary({ profile }) {
   }
   const favCuts = Object.keys(profile.cutWeights).length;
   return (
-    <div className="bg-white border border-stone-200 rounded p-4 text-xs space-y-3">
+    <div className="card p-4 text-xs space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <Brain className="w-4 h-4" />
         <span className="font-serif text-base">Your style so far</span>
@@ -955,7 +954,7 @@ function ReferencesView({ references, profile, cutCount, onAdd, onTrash, onMoreL
   if (photo) {
     return (
       <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-4">
-        <div className="bg-white border border-stone-200 rounded p-2">
+        <div className="card p-2">
           <svg viewBox={`0 0 ${photo.w} ${photo.h}`} className="w-full h-auto max-h-[70dvh]" role="img" aria-label="Your design with detected pieces">
             <image href={photo.dataUrl} width={photo.w} height={photo.h} opacity={0.5} />
             {pieces.map((p) => (
@@ -974,7 +973,7 @@ function ReferencesView({ references, profile, cutCount, onAdd, onTrash, onMoreL
           </svg>
         </div>
         <div className="space-y-3 text-xs">
-          <div className="bg-white border border-stone-200 rounded p-3 space-y-3">
+          <div className="card p-3 space-y-3">
             <div className="font-serif text-base">{busy || `${selected.length} piece${selected.length === 1 ? '' : 's'} found`}</div>
             <p className="text-stone-500">Each colour area is one piece. Tap to leave out anything that isn't part of the design (a shadow, a signature).</p>
             <label className="block space-y-1">
@@ -1023,7 +1022,7 @@ function ReferencesView({ references, profile, cutCount, onAdd, onTrash, onMoreL
   return (
     <div className="max-w-6xl mx-auto space-y-4">
       <StyleSummary profile={profile} />
-      <div className="bg-white border border-stone-200 rounded p-4 space-y-3 text-xs">
+      <div className="card p-4 space-y-3 text-xs">
         <div className="font-serif text-base">Add your own designs</div>
         <p className="text-stone-600 text-sm">
           Upload images of finished paper-cut pieces you've made (photos or digital files). The generator measures how you
@@ -1041,12 +1040,12 @@ function ReferencesView({ references, profile, cutCount, onAdd, onTrash, onMoreL
       {references.length > 0 && (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 md:gap-3">
           {references.map((r) => (
-            <div key={r.id} className="bg-white border border-stone-200 rounded p-2 flex flex-col gap-1.5">
+            <div key={r.id} className="bg-white border-2 border-transparent hover:border-stone-900 rounded-2xl p-2 flex flex-col gap-1.5 transition-colors">
               <div className="grid grid-cols-2 gap-1">
-                <div className="relative aspect-square bg-[#F7F4EE] rounded overflow-hidden">
+                <div className="relative aspect-square bg-[#F4F6F1] rounded overflow-hidden">
                   {r.spec.thumb ? <img src={r.spec.thumb} alt="" className="absolute inset-0 w-full h-full object-contain" /> : null}
                 </div>
-                <div className="relative aspect-square bg-[#F7F4EE] rounded" title="As the generator sees it">
+                <div className="relative aspect-square bg-[#F4F6F1] rounded" title="As the generator sees it">
                   <div className="absolute inset-1" dangerouslySetInnerHTML={{ __html: designSvg(r.spec) }} />
                 </div>
               </div>

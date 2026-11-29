@@ -2073,27 +2073,27 @@ export default function PatternRecipesStudio() {
 
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-[#F5F2EB] text-stone-900 font-sans">
-      {/* Top Reading-Room Navigation */}
-      <header className="h-12 shrink-0 px-4 border-b border-stone-300 bg-[#FAF8F4] flex items-center justify-between">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="hidden sm:inline font-serif text-lg tracking-tight font-medium whitespace-nowrap">Pattern Recipes</span>
-          <div className="flex border border-stone-300 rounded overflow-hidden text-xs shrink-0" role="tablist" aria-label="Generator">
+    <div data-gen={generator} className="h-[100dvh] w-full flex flex-col overflow-hidden bg-[#EEF0EA] text-stone-900 font-sans">
+      <header className="shrink-0 px-3 md:px-5 pt-2.5 pb-2 md:pt-3.5 md:pb-3 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 md:gap-5 min-w-0">
+          <span className="hidden lg:inline font-display font-extrabold text-[22px] tracking-[-0.035em] whitespace-nowrap">pattern recipes</span>
+          <div className="flex gap-1 sm:gap-1.5 md:gap-2 text-[13px] sm:text-sm shrink-0" role="tablist" aria-label="Generator">
             {[
-              { id: 'quilt', label: 'Quilt', short: 'Quilt', icon: Grid },
-              { id: 'cuts', label: 'Paper Cuts', short: 'Cuts', icon: Scissors },
-              { id: 'iso', label: 'Isometric', short: 'Iso', icon: Box },
-              { id: 'gallery', label: `Gallery ${library.length + cutDesigns.length + isoDesigns.length}`, short: 'Gallery', icon: Images },
-            ].map(({ id, label, short, icon: Icon }) => (
+              { id: 'quilt', label: 'Quilt', short: 'Quilt', icon: Grid, pill: '#0E5E6F', bg: '#0E5E6F', fg: '#fff' },
+              { id: 'cuts', label: 'Paper Cuts', short: 'Cuts', icon: Scissors, pill: '#C2285A', bg: '#C2285A', fg: '#fff' },
+              { id: 'iso', label: 'Isometric', short: 'Iso', icon: Box, pill: '#E0A51E', bg: '#FFC43D', fg: '#141518' },
+              { id: 'gallery', label: `Gallery ${library.length + cutDesigns.length + isoDesigns.length}`, short: 'Gallery', icon: Images, pill: '#141518', bg: '#141518', fg: '#fff' },
+            ].map(({ id, label, short, icon: Icon, pill, bg, fg }) => (
               <button
                 key={id}
                 type="button"
                 role="tab"
                 aria-selected={generator === id}
                 onClick={() => { setGenerator(id); setSettingsOpen(false); }}
-                className={`px-2.5 py-1.5 flex items-center gap-1.5 ${generator === id ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`}
+                style={{ '--pill': pill, '--pill-bg': bg, '--pill-fg': fg }}
+                className="gen-pill px-2 sm:px-2.5 lg:px-4 py-1.5 md:py-2 flex items-center gap-1.5"
               >
-                <Icon className="hidden sm:block w-3.5 h-3.5" />
+                <Icon className="hidden sm:block w-4 h-4" />
                 <span className="sm:hidden">{short}</span>
                 <span className="hidden sm:inline">{label}</span>
               </button>
@@ -2105,7 +2105,7 @@ export default function PatternRecipesStudio() {
         <button
           type="button"
           onClick={() => setAccountOpen(true)}
-          className="px-2.5 py-1.5 rounded border border-stone-300 bg-white text-stone-700"
+          className="p-2 rounded-xl border-2 border-stone-900 bg-white text-stone-900"
           aria-label={session ? 'Sync and account' : 'Sign in to sync'}
           title={session ? 'Sync and account' : 'Sign in to sync'}
         >
@@ -2118,44 +2118,47 @@ export default function PatternRecipesStudio() {
         {generator === 'quilt' && <button
           type="button"
           onClick={() => setSettingsOpen(true)}
-          className="md:hidden px-3 py-1.5 rounded border border-stone-900 bg-stone-900 text-white text-xs flex items-center gap-1.5"
+          className="md:hidden btn-cta !rounded-xl px-2 sm:px-3 py-1.5 text-sm flex items-center gap-1.5"
+          aria-label="Settings"
         >
-          <Sliders className="w-3.5 h-3.5" />
-          <span>Settings</span>
+          <Sliders className="w-4 h-4" />
+          <span className="hidden sm:inline">Settings</span>
         </button>}
         </div>
-        <nav className="hidden md:flex items-center gap-1.5 text-xs">
+        <nav className="hidden md:flex items-center gap-2 text-sm">
+          {generator === 'quilt' && (
+            <div className="flex gap-1 mr-1">
+              {[
+                { id: 'studio', label: 'Studio', icon: Sliders },
+                { id: 'lineage', label: 'Lineage', icon: GitBranch },
+                { id: 'sources', label: `Sources (${sources.length})`, icon: BookOpen },
+              ].map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  aria-current={tab === id ? 'true' : undefined}
+                  className="sub-tab flex items-center gap-1.5"
+                >
+                  <Icon className="hidden xl:block w-4 h-4" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setAccountOpen(true)}
-            className="px-3 py-1.5 rounded flex items-center gap-1.5 border bg-white text-stone-700 border-stone-300 hover:bg-stone-100"
+            aria-label={session ? 'Sync and account' : 'Sign in to sync'}
+            className="px-2.5 lg:px-3.5 py-2 rounded-[0.9rem] flex items-center gap-2 border-2 bg-white text-stone-900 border-stone-900 font-semibold hover:bg-stone-50"
           >
             {session ? (
-              <Cloud className={`w-3.5 h-3.5 ${syncState.status === 'error' ? 'text-red-600' : syncState.status === 'syncing' ? 'animate-pulse' : 'text-emerald-700'}`} />
+              <Cloud className={`w-4 h-4 ${syncState.status === 'error' ? 'text-red-600' : syncState.status === 'syncing' ? 'animate-pulse' : 'text-emerald-700'}`} />
             ) : (
-              <CloudOff className="w-3.5 h-3.5" />
+              <CloudOff className="w-4 h-4" />
             )}
-            <span>{session ? (syncState.status === 'error' ? 'Sync problem' : 'Synced') : 'Sign in to sync'}</span>
+            <span className="hidden lg:inline">{session ? (syncState.status === 'error' ? 'Sync problem' : 'Synced') : 'Sign in to sync'}</span>
           </button>
-          {generator === 'quilt' && [
-            { id: 'studio', label: 'Studio', icon: Sliders },
-            { id: 'lineage', label: 'Lineage', icon: GitBranch },
-            { id: 'sources', label: `Sources (${sources.length})`, icon: BookOpen },
-          ].map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`px-3 py-1.5 rounded flex items-center gap-1.5 border ${
-                tab === id
-                  ? 'bg-stone-900 text-stone-50 border-stone-900'
-                  : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{label}</span>
-            </button>
-          ))}
         </nav>
       </header>
 
@@ -2212,7 +2215,7 @@ export default function PatternRecipesStudio() {
         )}
         {/* Left Control Sidebar (desktop) / slide-up settings panel (phones) */}
         <aside
-          className={`${settingsOpen ? 'flex' : 'hidden'} md:flex flex-col fixed md:static inset-x-0 bottom-0 z-50 max-h-[85dvh] md:max-h-none rounded-t-2xl md:rounded-none shadow-2xl md:shadow-none w-full md:w-72 shrink-0 border-t md:border-t-0 md:border-r border-stone-300 bg-[#FAF8F4] text-xs`}
+          className={`${settingsOpen ? 'flex' : 'hidden'} md:flex flex-col fixed md:static inset-x-0 bottom-0 z-50 max-h-[85dvh] md:max-h-none rounded-t-2xl md:rounded-none shadow-2xl md:shadow-none w-full md:w-80 shrink-0 md:m-3 md:mr-0 md:rounded-3xl md:border-2 md:border-stone-900 gen-panel text-xs`}
           role={settingsOpen ? 'dialog' : undefined}
           aria-modal={settingsOpen ? 'true' : undefined}
           aria-label="Pattern settings"
@@ -2220,7 +2223,7 @@ export default function PatternRecipesStudio() {
           {/* Phones: live preview + Done, so changes show while the panel is open */}
           <div className="md:hidden shrink-0 flex items-center gap-3 px-4 pt-2 pb-2 border-b border-stone-200">
             <div
-              className="h-16 w-16 shrink-0 bg-[#F2EFE8] rounded flex items-center justify-center overflow-hidden [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full"
+              className="h-16 w-16 shrink-0 bg-gen-soft rounded flex items-center justify-center overflow-hidden [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full"
               dangerouslySetInnerHTML={{ __html: currentComputed.previewSvg }}
             />
             <div className="min-w-0 flex-1">
@@ -2540,9 +2543,9 @@ export default function PatternRecipesStudio() {
             <button
               type="button"
               onClick={() => handleGenerateBatch()}
-              className="w-full py-2 bg-stone-900 text-white rounded font-medium flex items-center justify-center gap-1.5 hover:bg-stone-800"
+              className="btn-cta w-full py-3 text-base flex items-center justify-center gap-2"
             >
-              <Sparkles className="w-3.5 h-3.5" />
+              <Sparkles className="w-4 h-4" />
               <span>Generate {batchCount} Patterns</span>
             </button>
           </div>
@@ -2555,17 +2558,17 @@ export default function PatternRecipesStudio() {
             <div className="flex-1 min-h-0 overflow-y-auto p-3 md:p-5">
               <div className="max-w-5xl mx-auto space-y-4">
                 {/* Header bar */}
-                <div className="bg-white border border-stone-200 rounded p-3.5 flex flex-wrap items-center justify-between gap-3">
-                  <div>
+                <div className="px-1 pt-1 flex flex-wrap items-end justify-between gap-3">
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="font-mono text-xs text-stone-500">No. {currentSpec.catalogNo}</span>
-                      <h2 className="font-serif text-lg text-stone-900">“{currentSpec.name}”</h2>
+                      <span className="w-full order-first font-semibold text-sm text-[#0E5E6F]">No. {currentSpec.catalogNo} · {currentSpec.rug.widthIn} × {currentSpec.rug.heightIn} in</span>
+                      <h2 className="w-full order-first mb-1.5 font-display font-extrabold text-3xl md:text-5xl leading-[0.95] tracking-[-0.04em] text-stone-900">{currentSpec.name}</h2>
                       <span
                         title={`Pieces narrower than about ${round(MIN_FEATURE_IN * 0.45, 2)}" are hard to tuft. Thinnest piece here: ${currentComputed.constraints.minObservedWidthIn}"`}
-                        className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded ${
+                        className={`inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full border-2 border-stone-900 ${
                           currentComputed.constraints.passed
-                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                            ? 'bg-[#06D6A0] text-stone-900'
+                            : 'bg-sun text-stone-900'
                         }`}
                       >
                         {currentComputed.constraints.passed ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
@@ -2576,7 +2579,7 @@ export default function PatternRecipesStudio() {
                           : `CHECK · ${currentComputed.constraints.colorCount} colors`}
                       </span>
                     </div>
-                    <div className="text-[11px] font-mono text-stone-500 mt-0.5">
+                    <div className="text-xs text-stone-500 mt-1.5">
                       seed: {currentSpec.seed} · {currentSpec.rug.widthIn}"×{currentSpec.rug.heightIn}" ({currentSpec.rug.shape}) · {currentSpec.chaos.mode}
                     </div>
                   </div>
@@ -2584,8 +2587,8 @@ export default function PatternRecipesStudio() {
                     <button
                       type="button"
                       onClick={() => setMirrored((m) => !m)}
-                      className={`px-2.5 py-1.5 rounded border flex items-center gap-1 ${
-                        mirrored ? 'bg-stone-900 text-white border-stone-900' : 'bg-white border-stone-300'
+                      className={`px-3 py-1.5 rounded-full border-2 border-stone-900 font-semibold flex items-center gap-1.5 ${
+                        mirrored ? 'bg-stone-900 text-white' : 'bg-white hover:bg-stone-100'
                       }`}
                     >
                       <FlipHorizontal2 className="w-3.5 h-3.5" />
@@ -2594,8 +2597,8 @@ export default function PatternRecipesStudio() {
                     <button
                       type="button"
                       onClick={() => setInstructionsOnly((v) => !v)}
-                      className={`px-2.5 py-1.5 rounded border flex items-center gap-1 ${
-                        instructionsOnly ? 'bg-stone-900 text-white border-stone-900' : 'bg-white border-stone-300'
+                      className={`px-3 py-1.5 rounded-full border-2 border-stone-900 font-semibold flex items-center gap-1.5 ${
+                        instructionsOnly ? 'bg-stone-900 text-white' : 'bg-white hover:bg-stone-100'
                       }`}
                     >
                       <BookOpen className="w-3.5 h-3.5" />
@@ -2606,9 +2609,9 @@ export default function PatternRecipesStudio() {
 
                 {/* Viewport-constrained Stage */}
                 {!instructionsOnly && (
-                  <div className="bg-white border border-stone-200 rounded p-3 md:p-4 space-y-3">
+                  <div className="card p-3 md:p-5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="grid grid-cols-2 sm:flex w-full sm:w-auto border border-stone-300 rounded overflow-hidden">
+                      <div className="grid grid-cols-2 sm:flex w-full sm:w-auto gap-1.5">
                         {[
                           { id: 'flat', label: 'Flat Design' },
                           { id: 'pounce', label: 'Pounce Dots' },
@@ -2619,8 +2622,8 @@ export default function PatternRecipesStudio() {
                             key={v.id}
                             type="button"
                             onClick={() => setViewMode(v.id)}
-                            className={`px-3 py-1 ${
-                              viewMode === v.id ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'
+                            className={`px-3 py-1.5 rounded-xl font-semibold ${
+                              viewMode === v.id ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
                             }`}
                           >
                             {v.label}
@@ -2633,7 +2636,7 @@ export default function PatternRecipesStudio() {
                     </div>
 
                     {/* Constrained SVG box — fits cleanly inside Chrome viewport */}
-                    <div className="w-full h-[54vh] min-h-[300px] max-h-[560px] bg-[#F2EFE8] rounded flex items-center justify-center p-2 md:p-4 overflow-hidden">
+                    <div className="w-full h-[54vh] min-h-[300px] max-h-[580px] bg-gen-soft rounded-2xl flex items-center justify-center p-2 md:p-4 overflow-hidden">
                       <div
                         className="w-full h-full flex items-center justify-center [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full [&>svg]:shadow-sm"
                         dangerouslySetInnerHTML={{ __html: currentComputed.previewSvg }}
@@ -2644,7 +2647,7 @@ export default function PatternRecipesStudio() {
 
                 {/* Written Recipe + Yarn Estimates */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  <div className="bg-white border border-stone-200 rounded p-4 space-y-2">
+                  <div className="card p-4 space-y-2">
                     <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
                       Written Recipe (1890s Newspaper Voice)
                     </div>
@@ -2691,7 +2694,7 @@ export default function PatternRecipesStudio() {
                     </div>
                   </div>
 
-                  <div className="bg-white border border-stone-200 rounded p-4 space-y-2">
+                  <div className="card p-4 space-y-2">
                     <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
                       Yarn Area & Weight Estimates (1.8 g/in² cut · 1.4 g/in² loop)
                     </div>
@@ -2741,7 +2744,7 @@ export default function PatternRecipesStudio() {
                   <div
                     key={rec.id}
                     style={depth ? { marginLeft: `${Math.min(depth, 6) * 0.75}rem` } : undefined}
-                    className={`bg-white border border-stone-200 rounded p-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                    className={`card p-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
                       rec.spec.parentId ? 'border-l-4 border-l-stone-400' : ''
                     }`}
                   >
@@ -2802,7 +2805,7 @@ export default function PatternRecipesStudio() {
                   setSources((prev) => [{ id: `src_${Date.now()}`, ...newSrc }, ...prev]);
                   setNewSrc({ title: '', callNumber: '', repository: 'Winterthur Library', transcription: '' });
                 }}
-                className="bg-white border border-stone-200 rounded p-4 space-y-2.5 text-xs"
+                className="card p-4 space-y-2.5 text-xs"
               >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
@@ -2832,7 +2835,7 @@ export default function PatternRecipesStudio() {
               </form>
               <div className="space-y-2.5">
                 {sources.map((src) => (
-                  <div key={src.id} className="bg-white border border-stone-200 rounded p-4 text-xs space-y-1.5">
+                  <div key={src.id} className="card p-4 text-xs space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="font-serif text-sm font-medium">{src.title}</div>
@@ -2909,7 +2912,7 @@ export default function PatternRecipesStudio() {
       )}
 
       {/* Phones: bottom tab bar */}
-      {generator === 'quilt' && <nav className="md:hidden shrink-0 grid grid-cols-3 border-t border-stone-300 bg-[#FAF8F4] pb-[env(safe-area-inset-bottom)]">
+      {generator === 'quilt' && <nav className="md:hidden shrink-0 grid grid-cols-3 border-t border-stone-300 bg-white pb-[env(safe-area-inset-bottom)]">
         {[
           { id: 'studio', label: 'Studio', icon: Sliders },
           { id: 'lineage', label: 'Lineage', icon: GitBranch },
@@ -2987,10 +2990,10 @@ function AccountPanel({ session, syncState, count, onSync, onClose }) {
         role="dialog"
         aria-modal="true"
         aria-label="Sync and account"
-        className="relative w-full md:w-[400px] bg-[#FAF8F4] rounded-t-2xl md:rounded-xl shadow-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4 text-sm"
+        className="relative w-full md:w-[420px] bg-white border-2 border-stone-900 rounded-t-3xl md:rounded-3xl shadow-chunky-lg p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4 text-sm"
       >
         <div className="flex items-center justify-between">
-          <h2 className="font-serif text-lg">{session ? 'Gallery sync' : 'Sync your gallery'}</h2>
+          <h2 className="font-display font-extrabold text-2xl tracking-tight">{session ? 'Gallery sync' : 'Sync your gallery'}</h2>
           <button type="button" onClick={onClose} className="p-1.5 rounded hover:bg-stone-200" aria-label="Close">
             <X className="w-4 h-4" />
           </button>

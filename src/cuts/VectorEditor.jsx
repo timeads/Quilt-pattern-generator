@@ -9,10 +9,10 @@ import { bbox, ellipse, simplify, union, difference, intersection, toPath, r4 } 
 import { designSvg, cutSvg } from './compose.js';
 import { downloadText } from '../download.js';
 
-const btn = 'px-2.5 py-1.5 rounded border text-xs flex items-center justify-center gap-1.5';
+const btn = 'px-2.5 py-1.5 rounded-xl border-2 font-semibold text-xs flex items-center justify-center gap-1.5';
 const btnDark = `${btn} bg-stone-900 text-white border-stone-900 disabled:opacity-50`;
 const btnLight = `${btn} bg-white text-stone-800 border-stone-300 hover:bg-stone-100 disabled:opacity-40`;
-const seg = (on) => `px-3 py-1.5 text-xs ${on ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`;
+const seg = (on) => `px-3 py-1.5 text-xs font-semibold ${on ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`;
 const label = 'text-[10px] uppercase tracking-wider text-stone-500 font-semibold';
 const sec = 'space-y-2 pt-3 border-t border-stone-200';
 
@@ -332,7 +332,7 @@ export default function VectorEditor({ doc, setDoc, mode, title, palettes, cuts,
 
   return (
     <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
-      <aside className="order-2 md:order-1 md:w-72 shrink-0 md:border-r border-t md:border-t-0 border-stone-300 bg-[#FAF8F4] md:overflow-y-auto p-4 space-y-3 text-xs">
+      <aside className="order-2 md:order-1 md:w-80 shrink-0 md:m-3 md:mr-0 md:rounded-3xl md:border-2 md:border-stone-900 gen-panel md:overflow-y-auto p-4 space-y-3 text-xs">
         <div className="hidden md:block space-y-2">
           <div className="flex justify-between"><span className={label}>Tools</span><span className={label}>{mode === 'cut' ? 'Editing a cut' : 'Editing a design'}</span></div>
           <div className="grid grid-cols-2 border border-stone-300 rounded overflow-hidden">
@@ -451,7 +451,7 @@ export default function VectorEditor({ doc, setDoc, mode, title, palettes, cuts,
             <div className="grid grid-cols-4 gap-1 max-h-48 overflow-y-auto">
               {cuts.length === 0 && <p className="col-span-4 text-stone-500">No cuts in your collection yet.</p>}
               {cuts.map((c) => (
-                <button key={c.id} type="button" onClick={() => addPts(c.spec.pts, c.spec.color, { cutId: c.id, name: c.spec.name })} className="h-14 bg-white border border-stone-200 rounded p-1" title={c.spec.name} aria-label={`Add ${c.spec.name}`}>
+                <button key={c.id} type="button" onClick={() => addPts(c.spec.pts, c.spec.color, { cutId: c.id, name: c.spec.name })} className="h-14 card p-1" title={c.spec.name} aria-label={`Add ${c.spec.name}`}>
                   <span className="block w-full h-full" dangerouslySetInnerHTML={{ __html: cutSvg(c.spec) }} />
                 </button>
               ))}
@@ -520,7 +520,7 @@ export default function VectorEditor({ doc, setDoc, mode, title, palettes, cuts,
       </aside>
 
       <main className="order-1 md:order-2 flex-1 min-w-0 md:min-h-0 flex flex-col p-3 md:p-5">
-        <div className="bg-white border border-stone-200 rounded p-2 md:p-3 md:flex-1 md:min-h-0 flex flex-col gap-2">
+        <div className="card p-2 md:p-3 md:flex-1 md:min-h-0 flex flex-col gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <span className="font-serif text-base md:text-lg text-stone-900">{title}</span>
             <span className="font-mono text-[11px] text-stone-500 uppercase">{layers.length} piece{layers.length === 1 ? '' : 's'} · {sizeIn}" longest side</span>
@@ -528,7 +528,7 @@ export default function VectorEditor({ doc, setDoc, mode, title, palettes, cuts,
           <svg
             ref={svgRef}
             viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
-            className="w-full h-[52dvh] md:h-auto md:flex-1 md:min-h-0 bg-[#F2EFE8] rounded touch-none select-none"
+            className="w-full h-[52dvh] md:h-auto md:flex-1 md:min-h-0 bg-gen-soft rounded touch-none select-none"
             onPointerMove={onMove}
             onPointerUp={onUp}
             onPointerCancel={onUp}

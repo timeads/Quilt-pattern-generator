@@ -5,7 +5,6 @@ import { isoSvg } from './iso/render.js';
 import { designSvg } from './cuts/compose.js';
 import { downloadText } from './download.js';
 
-const seg = (on) => `px-3 py-1.5 text-xs ${on ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`;
 
 export default function Gallery({
   quilts, cutDesigns, isoDesigns = [], onOpenQuilt, onFavQuilt, onTrashQuilt, onFavCut, onTrashCut, onRestoreCut,
@@ -49,29 +48,29 @@ export default function Gallery({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="shrink-0 px-3 md:px-4 py-2.5 border-b border-stone-300 bg-[#FAF8F4] flex flex-wrap items-center gap-2 md:gap-3 text-xs">
-        <div className="flex flex-wrap border border-stone-300 rounded overflow-hidden">
+      <div className="shrink-0 px-3 md:px-5 pb-3 flex flex-wrap items-center gap-2 md:gap-3 text-sm">
+        <div className="flex gap-1.5 max-w-full overflow-x-auto [scrollbar-width:none]">
           {[
             ['all', `All ${total}`],
             ['quilt', `Quilt ${quilts.length}`],
             ['cut', `Paper cuts ${cutDesigns.length}`],
             ['iso', `Isometric ${isoDesigns.length}`],
           ].map(([id, label]) => (
-            <button key={id} type="button" onClick={() => setKind(id)} className={seg(kind === id)}>{label}</button>
+            <button key={id} type="button" onClick={() => setKind(id)} aria-current={kind === id ? 'true' : undefined} className="sub-tab whitespace-nowrap">{label}</button>
           ))}
         </div>
         <button
           type="button"
           onClick={() => setFavOnly((v) => !v)}
-          className={`px-3 py-1.5 rounded border flex items-center gap-1.5 ${favOnly ? 'bg-amber-50 border-amber-400 text-amber-800' : 'bg-white border-stone-300 text-stone-700'}`}
+          className={`sub-tab whitespace-nowrap flex items-center gap-1.5 ${favOnly ? '!bg-sun !border-stone-900' : ''}`}
           aria-pressed={favOnly}
         >
           <Star className={`w-3.5 h-3.5 ${favOnly ? 'fill-amber-500 text-amber-600' : ''}`} /> Favourites
         </button>
-        <span className="ml-auto font-mono text-stone-500">{items.length} shown</span>
+        <span className="ml-auto font-semibold text-stone-500">{items.length} shown</span>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3 md:p-4">
+      <div className="flex-1 overflow-y-auto px-3 pb-3 md:px-5 md:pb-5">
         {empty ? (
           <div className="max-w-md mx-auto text-center py-16 space-y-3 text-stone-600">
             <p className="font-serif text-lg text-stone-900">Nothing here yet</p>
@@ -90,9 +89,9 @@ export default function Gallery({
               <div
                 key={x.id}
                 onClick={() => openItem(x)}
-                className="cursor-pointer bg-white border border-stone-200 hover:border-stone-500 rounded p-2.5 flex flex-col gap-2"
+                className="cursor-pointer bg-white border-2 border-stone-900 hover:shadow-chunky hover:-translate-x-px hover:-translate-y-px transition rounded-2xl p-2.5 flex flex-col gap-2"
               >
-                <div className="relative aspect-square bg-[#F2EFE8] rounded">
+                <div className="relative aspect-square bg-[#E8EBE4] rounded-xl">
                   <div
                     className="absolute inset-2 flex items-center justify-center [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-full"
                     dangerouslySetInnerHTML={{ __html: thumb(x) }}
@@ -152,12 +151,12 @@ export default function Gallery({
       {open && (
         <div className="fixed inset-0 z-[60] flex items-end md:items-center justify-center">
           <div className="absolute inset-0 bg-black/40" onClick={() => setOpen(null)} aria-hidden="true" />
-          <div role="dialog" aria-modal="true" aria-label="Paper-cut design" className="relative w-full md:w-[520px] max-h-[92dvh] overflow-y-auto bg-[#FAF8F4] rounded-t-2xl md:rounded-xl shadow-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-3 text-xs">
+          <div role="dialog" aria-modal="true" aria-label="Paper-cut design" className="relative w-full md:w-[520px] max-h-[92dvh] overflow-y-auto bg-white border-2 border-stone-900 rounded-t-3xl md:rounded-3xl shadow-chunky-lg p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-3 text-xs">
             <div className="flex items-center justify-between">
               <span className="font-serif text-lg">Paper-cut design</span>
               <button type="button" onClick={() => setOpen(null)} className="p-1.5 rounded hover:bg-stone-200" aria-label="Close"><X className="w-4 h-4" /></button>
             </div>
-            <div className="relative aspect-square bg-[#F2EFE8] rounded">
+            <div className="relative aspect-square bg-[#E8EBE4] rounded-xl">
               <div className="absolute inset-3" dangerouslySetInnerHTML={{ __html: designSvg(open.spec) }} />
             </div>
             <div className="flex flex-wrap items-center gap-2">

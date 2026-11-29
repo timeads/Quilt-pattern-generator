@@ -9,10 +9,10 @@ import { SHAPE_TYPES, newShape } from './shapes.js';
 import { downloadText } from '../download.js';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
-const btn = 'px-3 py-2 rounded border text-xs flex items-center justify-center gap-1.5';
+const btn = 'px-3 py-2 rounded-xl border-2 font-semibold text-xs flex items-center justify-center gap-1.5';
 const btnDark = `${btn} bg-stone-900 text-white border-stone-900 disabled:opacity-50`;
 const btnLight = `${btn} bg-white text-stone-800 border-stone-300 hover:bg-stone-100 disabled:opacity-50`;
-const seg = (on) => `px-3 py-1.5 text-xs ${on ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`;
+const seg = (on) => `px-3 py-1.5 text-xs font-semibold ${on ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`;
 
 function Seg({ label, value, set, options }) {
   return (
@@ -72,7 +72,7 @@ export default function IsoApp({ lib, palettes, intent, onIntentDone, onKept, on
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="shrink-0 border-b border-stone-300 bg-[#FAF8F4] px-3 md:px-5 py-2 grid grid-cols-2 gap-1.5 md:flex md:items-center md:gap-2">
+      <div className="shrink-0 px-3 md:px-5 pb-2 grid grid-cols-2 gap-1.5 md:flex md:items-center md:gap-1.5">
         {[
           ['generate', 'Generate', Sparkles],
           ['edit', 'Editor', Pencil],
@@ -81,9 +81,10 @@ export default function IsoApp({ lib, palettes, intent, onIntentDone, onKept, on
             key={id}
             type="button"
             onClick={() => setView(id)}
-            className={`px-3 py-1.5 rounded border text-xs flex items-center justify-center gap-1.5 ${view === id ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-700 border-stone-300'}`}
+            aria-current={view === id ? 'true' : undefined}
+            className="sub-tab text-sm flex items-center justify-center gap-1.5"
           >
-            <Icon className="w-3.5 h-3.5" /> {label}
+            <Icon className="w-4 h-4" /> {label}
           </button>
         ))}
       </div>
@@ -152,7 +153,7 @@ function GenerateView({ palettes, results, setResults, savedIds, onKeep, onEdit 
   const sec = 'space-y-2 pt-3 border-t border-stone-200';
   return (
     <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
-      <aside className="md:w-72 shrink-0 md:border-r border-b md:border-b-0 border-stone-300 bg-[#FAF8F4] md:overflow-y-auto p-4 space-y-3 text-xs">
+      <aside className="md:w-80 shrink-0 md:m-3 md:mr-0 md:rounded-3xl md:border-2 md:border-stone-900 gen-panel md:overflow-y-auto p-4 space-y-3 text-xs">
         <div className="space-y-2">
           <div className="flex justify-between"><div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Shapes</div><span className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Blocks ↔ Curves</span></div>
           <div className="flex flex-wrap gap-1.5">
@@ -206,7 +207,7 @@ function GenerateView({ palettes, results, setResults, savedIds, onKeep, onEdit 
               {[6, 12, 24, 48].map((n) => <option key={n} value={n}>{n} shapes</option>)}
             </select>
           </div>
-          <button type="button" onClick={generate} className={`${btnDark} w-full py-2.5 text-sm`}>
+          <button type="button" onClick={generate} className="btn-cta w-full py-3 text-base flex items-center justify-center gap-2">
             <Sparkles className="w-4 h-4" /> Generate shapes
           </button>
         </div>
@@ -252,7 +253,7 @@ function GenerateView({ palettes, results, setResults, savedIds, onKeep, onEdit 
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2 md:gap-3">
               {results.map((d, i) => (
-                <div key={d.id} className="bg-white border border-stone-200 rounded p-2 flex flex-col gap-1.5">
+                <div key={d.id} className="bg-white border-2 border-transparent hover:border-stone-900 rounded-2xl p-2 flex flex-col gap-1.5 transition-colors">
                   <button type="button" onClick={() => onEdit(d)} className="relative aspect-square rounded overflow-hidden" title="Edit this shape" aria-label={`Edit shape ${i + 1}`}>
                     <span className="absolute inset-0" dangerouslySetInnerHTML={{ __html: isoSvg(d) }} />
                   </button>
@@ -479,7 +480,7 @@ function Editor({ draft, setDraft, palettes, onSave, isSaved, onAddPalette }) {
   const sec = 'space-y-2 pt-3 border-t border-stone-200';
   return (
     <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
-      <aside className="order-2 md:order-1 md:w-72 shrink-0 md:border-r border-t md:border-t-0 border-stone-300 bg-[#FAF8F4] md:overflow-y-auto p-4 space-y-3 text-xs">
+      <aside className="order-2 md:order-1 md:w-80 shrink-0 md:m-3 md:mr-0 md:rounded-3xl md:border-2 md:border-stone-900 gen-panel md:overflow-y-auto p-4 space-y-3 text-xs">
         {/* Tools (on phones these sit under the drawing instead) */}
         <div className="hidden md:block space-y-2">
           <div className="flex justify-between"><div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Tools</div><span className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Build ↔ Edit</span></div>
@@ -684,7 +685,7 @@ function Editor({ draft, setDraft, palettes, onSave, isSaved, onAddPalette }) {
       </aside>
 
       <main className="order-1 md:order-2 flex-1 min-w-0 md:min-h-0 flex flex-col p-3 md:p-5">
-        <div className="bg-white border border-stone-200 rounded p-2 md:p-3 md:flex-1 md:min-h-0 flex flex-col gap-2">
+        <div className="card p-2 md:p-3 md:flex-1 md:min-h-0 flex flex-col gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <span className="font-serif text-base md:text-lg text-stone-900">{draft.name || 'Isometric editor'}</span>
             <span className="font-mono text-[11px] text-stone-500 uppercase">
