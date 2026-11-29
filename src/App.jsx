@@ -26,7 +26,11 @@ import {
   LogOut,
   RefreshCw,
   X,
+  ImagePlus,
 } from 'lucide-react';
+import { round, closeRing, sampleArc, transformUnitPoint, mkPoly, UNITS } from './quilt/units.js';
+import BlockImport from './quilt/BlockImport.jsx';
+import { blockSvg } from './quilt/analyze.js';
 
 // ============================================================================
 // 1. DETERMINISTIC RNG (FNV-1a + mulberry32 — zero Math.random anywhere)
@@ -63,22 +67,7 @@ function createRng(seed) {
 // ============================================================================
 // 2. PLANAR GEOMETRY IR & CLIPPING HELPERS (in rug inches)
 // ============================================================================
-function round(n, decimals = 4) {
-  const f = 10 ** decimals;
-  const r = Math.round(n * f) / f;
-  return Object.is(r, -0) ? 0 : r;
-}
 
-function closeRing(ring, decimals = 4) {
-  if (!ring || ring.length === 0) return [];
-  const out = ring.map(([x, y]) => [round(x, decimals), round(y, decimals)]);
-  const first = out[0];
-  const last = out[out.length - 1];
-  if (first[0] !== last[0] || first[1] !== last[1]) {
-    out.push([first[0], first[1]]);
-  }
-  return out;
-}
 
 function ringArea(ring) {
   if (!ring || ring.length < 3) return 0;
@@ -145,29 +134,7 @@ function pointInRing(x, y, ring) {
   return inside;
 }
 
-function sampleArc(cx, cy, rx, ry, startRad, endRad, segments = 16) {
-  const pts = [];
-  for (let i = 0; i <= segments; i++) {
-    const t = startRad + ((endRad - startRad) * i) / segments;
-    pts.push([cx + rx * Math.cos(t), cy + ry * Math.sin(t)]);
-  }
-  return pts;
-}
 
-function transformUnitPoint([x, y], rotation, flipX = false) {
-  const px = flipX ? 1 - x : x;
-  const py = y;
-  switch (rotation) {
-    case 90:
-      return [1 - py, px];
-    case 180:
-      return [1 - px, 1 - py];
-    case 270:
-      return [py, 1 - px];
-    default:
-      return [px, py];
-  }
-}
 
 function mapRingToRect(ring, x, y, w, h) {
   return closeRing(ring.map(([ux, uy]) => [x + ux * w, y + uy * h]));
@@ -279,179 +246,7 @@ function visibleAreas(shapes, W, H) {
 // ============================================================================
 // 3. DATA: 16 UNITS, 14 TRADITIONAL BLOCKS, PALETTES, CATALOG WORDS
 // ============================================================================
-const mkPoly = (pts, slot) => ({ ring: closeRing(pts), slot });
 
-const UNITS = {
-  square: { slots: 1, build: () => [mkPoly([[0, 0], [1, 0], [1, 1], [0, 1]], 0)] },
-  'rect-half': {
-    slots: 2,
-    build: () => [
-      mkPoly([[0, 0], [0.5, 0], [0.5, 1], [0, 1]], 0),
-      mkPoly([[0.5, 0], [1, 0], [1, 1], [0.5, 1]], 1),
-    ],
-  },
-  hst: {
-    slots: 2,
-    build: () => [
-      mkPoly([[0, 0], [1, 0], [0, 1]], 0),
-      mkPoly([[1, 0], [1, 1], [0, 1]], 1),
-    ],
-  },
-  qst: {
-    slots: 4,
-    build: () => [
-      mkPoly([[0, 0], [1, 0], [0.5, 0.5]], 0),
-      mkPoly([[1, 0], [1, 1], [0.5, 0.5]], 1),
-      mkPoly([[1, 1], [0, 1], [0.5, 0.5]], 2),
-      mkPoly([[0, 1], [0, 0], [0.5, 0.5]], 3),
-    ],
-  },
-  'flying-geese': {
-    slots: 2,
-    build: () => [
-      mkPoly([[0, 1], [0.5, 0], [1, 1]], 0),
-      mkPoly([[0, 0], [0.5, 0], [0, 1]], 1),
-      mkPoly([[0.5, 0], [1, 0], [1, 1]], 1),
-    ],
-  },
-  'square-in-square': {
-    slots: 2,
-    build: () => [
-      mkPoly([[0.5, 0], [1, 0.5], [0.5, 1], [0, 0.5]], 0),
-      mkPoly([[0, 0], [0.5, 0], [0, 0.5]], 1),
-      mkPoly([[0.5, 0], [1, 0], [1, 0.5]], 1),
-      mkPoly([[1, 0.5], [1, 1], [0.5, 1]], 1),
-      mkPoly([[0, 0.5], [0.5, 1], [0, 1]], 1),
-    ],
-  },
-  snowball: {
-    slots: 2,
-    build: () => {
-      const c = 0.25;
-      return [
-        mkPoly([[c, 0], [1 - c, 0], [1, c], [1, 1 - c], [1 - c, 1], [c, 1], [0, 1 - c], [0, c]], 0),
-        mkPoly([[0, 0], [c, 0], [0, c]], 1),
-        mkPoly([[1 - c, 0], [1, 0], [1, c]], 1),
-        mkPoly([[1, 1 - c], [1, 1], [1 - c, 1]], 1),
-        mkPoly([[0, 1 - c], [c, 1], [0, 1]], 1),
-      ];
-    },
-  },
-  'drunkards-path': {
-    slots: 2,
-    build: () => {
-      const r = 0.65;
-      const arc = sampleArc(0, 0, r, r, 0, Math.PI / 2, 12);
-      return [
-        mkPoly([[0, 0], ...arc], 0),
-        mkPoly([...arc.slice().reverse(), [1, 0], [1, 1], [0, 1]], 1),
-      ];
-    },
-  },
-  'quarter-circle-fan': {
-    slots: 3,
-    build: () => {
-      const a1 = sampleArc(0, 0, 0.4, 0.4, 0, Math.PI / 2, 10);
-      const a2 = sampleArc(0, 0, 0.8, 0.8, 0, Math.PI / 2, 12);
-      return [
-        mkPoly([[0, 0], ...a1], 0),
-        mkPoly([...a1, ...a2.slice().reverse()], 1),
-        mkPoly([...a2, [0, 1], [1, 1], [1, 0]], 2),
-      ];
-    },
-  },
-  diamond: {
-    slots: 2,
-    build: () => [
-      mkPoly([[0.5, 0], [0.85, 0.5], [0.5, 1], [0.15, 0.5]], 0),
-      mkPoly([[0, 0], [0.5, 0], [0.15, 0.5], [0, 0.5]], 1),
-      mkPoly([[0.5, 0], [1, 0], [1, 0.5], [0.85, 0.5]], 1),
-      mkPoly([[0.85, 0.5], [1, 0.5], [1, 1], [0.5, 1]], 1),
-      mkPoly([[0, 0.5], [0.15, 0.5], [0.5, 1], [0, 1]], 1),
-    ],
-  },
-  kite: {
-    slots: 2,
-    build: () => [
-      mkPoly([[0, 0], [0.7, 0.3], [1, 1], [0.3, 0.7]], 0),
-      mkPoly([[0, 0], [1, 0], [1, 1], [0.7, 0.3]], 1),
-      mkPoly([[0, 0], [0.3, 0.7], [1, 1], [0, 1]], 1),
-    ],
-  },
-  'strip-n': {
-    slots: 2,
-    build: (n = 3) => {
-      const k = Math.max(2, Math.min(5, n));
-      const w = 1 / k;
-      return Array.from({ length: k }, (_, i) =>
-        mkPoly([[i * w, 0], [(i + 1) * w, 0], [(i + 1) * w, 1], [i * w, 1]], i % 2)
-      );
-    },
-  },
-  'log-cabin-n': {
-    slots: 3,
-    build: (rounds = 2) => {
-      const s = 1 / (2 * rounds + 1);
-      const c0 = rounds * s;
-      const c1 = (rounds + 1) * s;
-      const out = [mkPoly([[c0, c0], [c1, c0], [c1, c1], [c0, c1]], 2)];
-      for (let r = 1; r <= rounds; r++) {
-        const lo = (rounds - r) * s;
-        const hi = (rounds + r + 1) * s;
-        const inLo = lo + s;
-        const inHi = hi - s;
-        out.push(mkPoly([[lo, lo], [inHi, lo], [inHi, inLo], [lo, inLo]], 0));
-        out.push(mkPoly([[inHi, lo], [hi, lo], [hi, inHi], [inHi, inHi]], 0));
-        out.push(mkPoly([[inLo, inHi], [hi, inHi], [hi, hi], [inLo, hi]], 1));
-        out.push(mkPoly([[lo, inLo], [inLo, inLo], [inLo, hi], [lo, hi]], 1));
-      }
-      return out;
-    },
-  },
-  'courthouse-steps': {
-    slots: 3,
-    build: (rounds = 2) => {
-      const s = 1 / (2 * rounds + 1);
-      const c0 = rounds * s;
-      const c1 = (rounds + 1) * s;
-      const out = [mkPoly([[c0, c0], [c1, c0], [c1, c1], [c0, c1]], 2)];
-      for (let r = 1; r <= rounds; r++) {
-        const lo = (rounds - r) * s;
-        const hi = (rounds + r + 1) * s;
-        const inLo = lo + s;
-        const inHi = hi - s;
-        out.push(mkPoly([[inLo, lo], [inHi, lo], [inHi, inLo], [inLo, inLo]], 0));
-        out.push(mkPoly([[inLo, inHi], [inHi, inHi], [inHi, hi], [inLo, hi]], 0));
-        out.push(mkPoly([[lo, lo], [inLo, lo], [inLo, hi], [lo, hi]], 1));
-        out.push(mkPoly([[inHi, lo], [hi, lo], [hi, hi], [inHi, hi]], 1));
-      }
-      return out;
-    },
-  },
-  hexagon: {
-    slots: 2,
-    build: () => [
-      mkPoly([[0.25, 0], [0.75, 0], [1, 0.5], [0.75, 1], [0.25, 1], [0, 0.5]], 0),
-      mkPoly([[0, 0], [0.25, 0], [0, 0.5]], 1),
-      mkPoly([[0.75, 0], [1, 0], [1, 0.5]], 1),
-      mkPoly([[1, 0.5], [1, 1], [0.75, 1]], 1),
-      mkPoly([[0, 0.5], [0.25, 1], [0, 1]], 1),
-    ],
-  },
-  'octagon-corner': {
-    slots: 2,
-    build: () => {
-      const k = 0.2929;
-      return [
-        mkPoly([[k, 0], [1 - k, 0], [1, k], [1, 1 - k], [1 - k, 1], [k, 1], [0, 1 - k], [0, k]], 0),
-        mkPoly([[0, 0], [k, 0], [0, k]], 1),
-        mkPoly([[1 - k, 0], [1, 0], [1, k]], 1),
-        mkPoly([[1, 1 - k], [1, 1], [1 - k, 1]], 1),
-        mkPoly([[0, 1 - k], [k, 1], [0, 1]], 1),
-      ];
-    },
-  },
-};
 
 const ALL_UNIT_IDS = Object.keys(UNITS);
 
@@ -1117,27 +912,69 @@ function buildSettingShapes(spec) {
   } else {
     const midR = rows / 2;
     const midC = cols / 2;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const bx = ix + c * bw;
-        const by = iy + r * bh;
-        if (type === 'alternate-plain' && (r + c) % 2 === 1) {
-          shapes.push(rect(`ap_${r}_${c}`, 'ground', bx, by, bw, bh));
-        } else {
-          let rot = 0;
-          if (type === 'worm-fence') rot = (r + c) % 4;
-          else if (type === 'fence-rail') rot = (r + c) % 2;
-          else if (type === 'barn-raising') rot = r < midR ? (c < midC ? 0 : 1) : c < midC ? 3 : 2;
-          else if (type === 'light-and-dark') rot = (r + c) % 2 === 0 ? 0 : 2;
-          else if (type === 'streak-of-lightning') rot = r % 2 === 0 ? 0 : 1;
-          else if (type === 'row') rot = r % 4;
-          shapes.push(...instantiateBlock(rotateBlockSpec(block, rot), bx, by, bw, bh, `b_${r}_${c}`));
-        }
+    // Scale play: some blocks take a 2×2 or 3×3 patch of the grid (k = how many grid squares across)
+    for (const { r, c, k } of scaleLayout(rows, cols, spec.setting.scaleMix, `${spec.seed}:scale`)) {
+      const bx = ix + c * bw;
+      const by = iy + r * bh;
+      if (k === 1 && type === 'alternate-plain' && (r + c) % 2 === 1) {
+        shapes.push(rect(`ap_${r}_${c}`, 'ground', bx, by, bw, bh));
+      } else {
+        let rot = 0;
+        if (type === 'worm-fence') rot = (r + c) % 4;
+        else if (type === 'fence-rail') rot = (r + c) % 2;
+        else if (type === 'barn-raising') rot = r < midR ? (c < midC ? 0 : 1) : c < midC ? 3 : 2;
+        else if (type === 'light-and-dark') rot = (r + c) % 2 === 0 ? 0 : 2;
+        else if (type === 'streak-of-lightning') rot = r % 2 === 0 ? 0 : 1;
+        else if (type === 'row') rot = r % 4;
+        shapes.push(...instantiateBlock(rotateBlockSpec(block, rot), bx, by, bw * k, bh * k, `b_${r}_${c}`));
       }
     }
   }
 
   return clipShapesToRug(shapes, W, H, shape, bIn);
+}
+
+/**
+ * Where blocks go on a rows×cols grid. 'even': every block one square. 'mixed': some blocks
+ * grow to fill 2×2 or 3×3 squares. 'feature': one big block off-centre, the rest small.
+ */
+function scaleLayout(rows, cols, mix = 'even', seed = 'scale') {
+  const used = Array.from({ length: rows }, () => new Array(cols).fill(false));
+  const items = [];
+  const free = (r, c, k) => {
+    if (r + k > rows || c + k > cols) return false;
+    for (let y = r; y < r + k; y++) for (let x = c; x < c + k; x++) if (used[y][x]) return false;
+    return true;
+  };
+  const take = (r, c, k) => {
+    for (let y = r; y < r + k; y++) for (let x = c; x < c + k; x++) used[y][x] = true;
+    items.push({ r, c, k });
+  };
+  const rng = createRng(seed);
+  const small = Math.min(rows, cols);
+  if (mix === 'feature' && small >= 2) {
+    const k = Math.max(2, small <= 4 ? small - 1 : Math.round(small * 0.6));
+    // off-centre, roughly on a third
+    const pos = (len) => {
+      const room = len - k;
+      if (room <= 0) return 0;
+      const third = rng.chance(0.5) ? Math.round(room / 3) : Math.round((2 * room) / 3);
+      return Math.max(0, Math.min(room, third));
+    };
+    take(pos(rows), pos(cols), k);
+  }
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (used[r][c]) continue;
+      let k = 1;
+      if (mix === 'mixed') {
+        if (free(r, c, 3) && rng.chance(0.14)) k = 3;
+        else if (free(r, c, 2) && rng.chance(0.32)) k = 2;
+      }
+      take(r, c, k);
+    }
+  }
+  return items;
 }
 
 /** True when chaos threw away the block layout (and its border) for a freeform one. */
@@ -1618,6 +1455,9 @@ export default function PatternRecipesStudio() {
   const [chaoticSub, setChaoticSub] = useState('crazy');
   const [blockId, setBlockId] = useState('shoofly');
   const [grid, setGrid] = useState(3);
+  const [blockSizeIn, setBlockSizeIn] = useState(12);
+  const [scaleMix, setScaleMix] = useState('even');
+  const [importOpen, setImportOpen] = useState(false);
   const [symmetry, setSymmetry] = useState('D4');
   const [setting, setSetting] = useState('straight');
   const [borderStyle, setBorderStyle] = useState('plain');
@@ -1671,6 +1511,9 @@ export default function PatternRecipesStudio() {
   const cutsLib = useSyncedCollection({ storageKey: 'prs.cuts.v1', table: 'cut_library', session });
   const cutDesigns = useMemo(() => cutsLib.items.filter((r) => r.spec.type === 'design'), [cutsLib.items]);
   const isoLib = useSyncedCollection({ storageKey: 'prs.iso.v1', table: 'iso_library', session });
+  // Blocks the user added from images (synced like the gallery)
+  const blocksLib = useSyncedCollection({ storageKey: 'prs.blocks.v1', table: 'quilt_blocks', session });
+  const myBlocks = blocksLib.items;
   const isoDesigns = useMemo(() => isoLib.items.filter((r) => r.spec.type === 'iso'), [isoLib.items]);
   const [isoIntent, setIsoIntent] = useState(null);
   const clearIsoIntent = useCallback(() => setIsoIntent(null), []);
@@ -1799,7 +1642,10 @@ export default function PatternRecipesStudio() {
     const useSetting = opts.setting ?? setting;
     const useMode = opts.mode ?? mode;
     const useSub = opts.chaoticSub ?? chaoticSub;
-    const block = buildBlock(rng.fork('blk'), useBlockId, useGrid, useSym);
+    const mine = String(useBlockId).startsWith('mine:') ? myBlocks.find((b) => `mine:${b.id}` === useBlockId) : null;
+    const block = mine
+      ? JSON.parse(JSON.stringify(mine.spec.block))
+      : buildBlock(rng.fork('blk'), String(useBlockId).startsWith('mine:') ? 'shoofly' : useBlockId, useGrid, useSym);
     return {
       id: `pat_${useSeed}_${catNo}_${uid()}`,
       catalogNo: catNo,
@@ -1809,7 +1655,8 @@ export default function PatternRecipesStudio() {
       block,
       setting: {
         type: useSetting,
-        blockSizeIn: 12,
+        blockSizeIn: opts.blockSizeIn ?? blockSizeIn,
+        scaleMix: opts.scaleMix ?? scaleMix,
         borderIn: borderStyle === 'none' ? 0 : 3,
         borderStyle,
         borderRole: 'dark',
@@ -1840,7 +1687,7 @@ export default function PatternRecipesStudio() {
     if (activeRecord) return { ...activeRecord.spec, palette: { name: paletteName, roles: { ...customRoles } } };
     return makeSpec();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeRecord, seed, blockId, grid, symmetry, setting, borderStyle, rugIdx, customRoles, paletteName, catalogSeq, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, pieces, evenness, briefInput]);
+  }, [activeRecord, seed, blockId, myBlocks, blockSizeIn, scaleMix, grid, symmetry, setting, borderStyle, rugIdx, customRoles, paletteName, catalogSeq, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, pieces, evenness, briefInput]);
 
   const fieldReplaced = layoutReplaced(currentSpec.chaos);
 
@@ -2351,10 +2198,53 @@ export default function PatternRecipesStudio() {
               onChange={(e) => { setBlockId(e.target.value); setActiveId(null); }}
               className="w-full border border-stone-300 bg-white rounded px-2 py-1.5"
             >
-              {Object.entries(TRADITIONAL_BLOCKS).map(([id, b]) => (
-                <option key={id} value={id}>{b.name}</option>
-              ))}
+              <optgroup label="Built-in blocks">
+                {Object.entries(TRADITIONAL_BLOCKS).map(([id, b]) => (
+                  <option key={id} value={id}>{b.name}</option>
+                ))}
+              </optgroup>
+              {myBlocks.length > 0 && (
+                <optgroup label="My blocks">
+                  {myBlocks.map((b) => (
+                    <option key={b.id} value={`mine:${b.id}`}>{b.spec.name} ({b.spec.block.grid}×{b.spec.block.grid})</option>
+                  ))}
+                </optgroup>
+              )}
+              {String(blockId).startsWith('mine:') && !myBlocks.some((b) => `mine:${b.id}` === blockId) && (
+                <option value={blockId}>Deleted block</option>
+              )}
             </select>
+            {(() => {
+              const mine = myBlocks.find((b) => `mine:${b.id}` === blockId);
+              return (
+                <div className="flex items-center gap-2">
+                  {mine && (
+                    <div
+                      className="w-10 h-10 shrink-0 rounded-lg bg-white p-0.5"
+                      dangerouslySetInnerHTML={{ __html: blockSvg(mine.spec.block, customRoles) }}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setImportOpen(true)}
+                    className="flex-1 px-2.5 py-2 rounded-xl border-2 border-stone-300 bg-white font-semibold flex items-center justify-center gap-1.5 hover:bg-stone-100"
+                  >
+                    <ImagePlus className="w-4 h-4" /> Upload a block image
+                  </button>
+                  {mine && (
+                    <button
+                      type="button"
+                      onClick={() => { blocksLib.remove([mine.id]); setBlockId('shoofly'); setActiveId(null); }}
+                      className="p-2 rounded-xl border-2 border-stone-300 bg-white hover:bg-stone-100"
+                      aria-label={`Delete ${mine.spec.name}`}
+                      title="Delete this block"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
 
             {blockId === 'procedural' && (
               <div className="grid grid-cols-2 gap-1.5">
@@ -2398,6 +2288,50 @@ export default function PatternRecipesStudio() {
                 <option value="piano-keys">Piano Keys</option>
                 <option value="none">No Border</option>
               </select>
+            </div>
+
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between">
+                <span className="text-stone-600">Block size</span>
+                <span className="font-semibold">{blockSizeIn} in</span>
+              </div>
+              <input
+                type="range"
+                min={4}
+                max={36}
+                step={1}
+                value={blockSizeIn}
+                disabled={fieldReplaced}
+                onChange={(e) => { setBlockSizeIn(Number(e.target.value)); setActiveId(null); }}
+                className="w-full"
+                aria-label="Block size in inches"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-stone-600">Scale</span>
+                <div className="flex border border-stone-300 rounded overflow-hidden">
+                  {[['even', 'Even'], ['mixed', 'Mixed'], ['feature', 'Feature']].map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      disabled={fieldReplaced}
+                      onClick={() => { setScaleMix(id); setActiveId(null); }}
+                      aria-pressed={scaleMix === id}
+                      className={`px-2.5 py-1 ${scaleMix === id ? 'bg-stone-900 text-white' : 'bg-white text-stone-700 hover:bg-stone-100'}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p className="text-[11px] text-stone-500 leading-snug">
+                {['sashing', 'on-point', 'strippy', 'medallion'].includes(setting) && scaleMix !== 'even'
+                  ? 'Mixed and Feature apply to grid settings (straight, alternate, fence rail…), not this one.'
+                  : scaleMix === 'mixed'
+                  ? 'Some blocks grow to fill 2×2 or 3×3 squares.'
+                  : scaleMix === 'feature'
+                  ? 'One oversized block sits off-centre among small ones.'
+                  : 'Every block the same size. Drag the size for bigger or smaller blocks.'}
+              </p>
             </div>
 
             <div className="flex flex-wrap gap-1 pt-1">
@@ -2909,6 +2843,27 @@ export default function PatternRecipesStudio() {
         <div className="shrink-0 bg-amber-50 border-t border-amber-200 text-amber-900 text-xs px-4 py-2">
           This browser isn't letting the gallery save (private browsing or storage full), so designs will be lost when the page closes.
         </div>
+      )}
+
+      {importOpen && (
+        <BlockImport
+          onClose={() => setImportOpen(false)}
+          onAdd={({ name, block, palette }) => {
+            const id = `blk_${uid()}`;
+            blocksLib.add([{ id, name, block, colors: palette || null }]);
+            if (palette) {
+              const pid = addPalette({ name: `${name} colours`, roles: palette });
+              setPaletteId(pid);
+              setCustomRoles({ ...palette });
+            }
+            setBlockId(`mine:${id}`);
+            // start big enough that every grid square is at least 1.5" (thin pieces don't tuft well)
+            setBlockSizeIn((v) => Math.max(v, Math.min(36, Math.ceil(block.grid * 1.5))));
+            setActiveId(null);
+            setImportOpen(false);
+            setNotice({ text: `“${name}” added to your blocks`, noOpen: true });
+          }}
+        />
       )}
 
       {/* Phones: bottom tab bar */}

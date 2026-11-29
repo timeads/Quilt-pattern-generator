@@ -1,0 +1,526 @@
+// Turn a photo or drawing of a quilt into a block for the quilt maker.
+//  1. quantize: reduce the image to its few fabric colours (k-means in Lab)
+//  2. autoRegion: trim any plain frame, then find the repeat by autocorrelation
+//  3. fitBlock: split the region into an N×N grid and, for each cell, find the pieced unit
+//     (square, half-square triangle, flying geese, …) and rotation that best explains it
+//  4. bestGrid: try every N and keep the simplest grid that fits well
+
+import { UNITS, transformUnitPoint } from './units.js';
+
+const MAX_SIDE = 420;
+const ROLES = ['dark', 'medium', 'light', 'accent', 'ground'];
+// Units the fitter may use (ones that take a strip count are left out: the grid itself makes strips)
+const FIT_UNITS = ['square', 'hst', 'rect-half', 'qst', 'flying-geese', 'square-in-square', 'snowball', 'quarter-circle-fan', 'drunkards-path', 'diamond', 'kite'];
+const S = 6; // samples per cell side
+// Curves and odd shapes only win when they clearly explain the cell better than straight piecing
+const SHAPE_COST = { 'quarter-circle-fan': 0.13, 'drunkards-path': 0.13, snowball: 0.07, kite: 0.05, diamond: 0.04 };
+
+// ---- loading ------------------------------------------------------------------------------
+export async function loadImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error("This file couldn't be read as an image. Try a JPG, PNG or WebP."));
+      im.src = url;
+    });
+    const k = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(8, Math.round(img.naturalWidth * k));
+    const h = Math.max(8, Math.round(img.naturalHeight * k));
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff'; // transparent areas read as white, not black
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    return { w, h, data: ctx.getImageData(0, 0, w, h).data, url: c.toDataURL('image/jpeg', 0.85) };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// ---- colour -------------------------------------------------------------------------------
+function toLab(r, g, b) {
+  const f = (v) => { v /= 255; return v > 0.04045 ? ((v + 0.055) / 1.055) ** 2.4 : v / 12.92; };
+  const R = f(r), G = f(g), B = f(b);
+  const x = (R * 0.4124 + G * 0.3576 + B * 0.1805) / 0.95047;
+  const y = R * 0.2126 + G * 0.7152 + B * 0.0722;
+  const z = (R * 0.0193 + G * 0.1192 + B * 0.9505) / 1.08883;
+  const g3 = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  return [116 * g3(y) - 16, 500 * (g3(x) - g3(y)), 200 * (g3(y) - g3(z))];
+}
+const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+const hex = ([r, g, b]) => '#' + [r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase();
+
+/** Reduce the image to at most `maxColors` fabric colours. Returns a label per pixel. */
+export function quantize(img, maxColors = 5) {
+  const { w, h, data } = img;
+  const n = w * h;
+  const lab = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const [L, A, B] = toLab(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
+    lab[i * 3] = L; lab[i * 3 + 1] = A; lab[i * 3 + 2] = B;
+  }
+  const at = (i) => [lab[i * 3], lab[i * 3 + 1], lab[i * 3 + 2]];
+  // k-means++ on a sample
+  let seed = 12345;
+  const rand = () => { seed = (seed * 1103515245 + 12345) >>> 0; return seed / 4294967296; };
+  const sample = Array.from({ length: Math.min(n, 5000) }, () => Math.floor(rand() * n));
+  const K = 8;
+  const cent = [at(sample[0])];
+  while (cent.length < K) {
+    const dist = sample.map((i) => Math.min(...cent.map((c) => d2(at(i), c))));
+    const tot = dist.reduce((a, b) => a + b, 0) || 1;
+    let r = rand() * tot, j = 0;
+    while (j < dist.length - 1 && (r -= dist[j]) > 0) j++;
+    cent.push(at(sample[j]));
+  }
+  for (let it = 0; it < 12; it++) {
+    const sum = cent.map(() => [0, 0, 0, 0]);
+    for (const i of sample) {
+      const p = at(i);
+      let best = 0, bd = Infinity;
+      cent.forEach((c, k) => { const d = d2(p, c); if (d < bd) { bd = d; best = k; } });
+      sum[best][0] += p[0]; sum[best][1] += p[1]; sum[best][2] += p[2]; sum[best][3]++;
+    }
+    sum.forEach((s, k) => { if (s[3]) cent[k] = [s[0] / s[3], s[1] / s[3], s[2] / s[3]]; });
+  }
+  // label every pixel, then merge near-identical colours, fold tiny ones in, and cap the count
+  let labels = new Uint8Array(n);
+  const label = () => {
+    const counts = new Array(cent.length).fill(0);
+    for (let i = 0; i < n; i++) {
+      const p = at(i);
+      let best = 0, bd = Infinity;
+      for (let k = 0; k < cent.length; k++) { const d = d2(p, cent[k]); if (d < bd) { bd = d; best = k; } }
+      labels[i] = best;
+      counts[best]++;
+    }
+    return counts;
+  };
+  let counts = label();
+  for (;;) {
+    let pair = null, pd = Infinity;
+    for (let a = 0; a < cent.length; a++) for (let b = a + 1; b < cent.length; b++) {
+      const d = d2(cent[a], cent[b]);
+      const tiny = Math.min(counts[a], counts[b]) < n * 0.012;
+      const score = tiny ? d * 0.01 : d;
+      if (score < pd) { pd = score; pair = [a, b]; }
+    }
+    const tooMany = cent.length > maxColors;
+    if (!pair || (!tooMany && pd > 15 * 15)) break;
+    const [a, b] = pair;
+    const ca = counts[a], cb = counts[b];
+    cent[a] = cent[a].map((v, i) => (v * ca + cent[b][i] * cb) / (ca + cb || 1));
+    cent.splice(b, 1);
+    counts = label();
+  }
+  // drop "blend" colours: thin bands along edges whose colour lies between two real colours
+  // (antialiasing between black and white makes greys that aren't fabric)
+  for (;;) {
+    if (cent.length < 3) break;
+    const edgeHits = new Array(cent.length).fill(0);
+    const tot = new Array(cent.length).fill(0);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x, v = labels[i];
+      tot[v]++;
+      if (labels[i - 1] !== v || labels[i + 1] !== v || labels[i - w] !== v || labels[i + w] !== v) edgeHits[v]++;
+    }
+    let drop = -1;
+    for (let c = 0; c < cent.length && drop < 0; c++) {
+      if (!tot[c] || edgeHits[c] / tot[c] < 0.45) continue;
+      for (let a = 0; a < cent.length && drop < 0; a++) for (let b = a + 1; b < cent.length; b++) {
+        if (a === c || b === c || tot[a] < tot[c] || tot[b] < tot[c]) continue;
+        const ab = [0, 1, 2].map((k) => cent[b][k] - cent[a][k]);
+        const len2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2 || 1;
+        const t = ((cent[c][0] - cent[a][0]) * ab[0] + (cent[c][1] - cent[a][1]) * ab[1] + (cent[c][2] - cent[a][2]) * ab[2]) / len2;
+        if (t < 0.08 || t > 0.92) continue;
+        const proj = [0, 1, 2].map((k) => cent[a][k] + ab[k] * t);
+        if (d2(cent[c], proj) < 12 * 12) { drop = c; break; }
+      }
+    }
+    if (drop < 0) break;
+    cent.splice(drop, 1);
+    counts = label();
+  }
+  // 3×3 majority filter: removes grid-paper lines, print speckle and antialiased seams
+  for (let pass = 0; pass < 2; pass++) {
+    const next = new Uint8Array(labels);
+    const votes = new Uint8Array(cent.length);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      votes.fill(0);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) votes[labels[(y + dy) * w + x + dx]]++;
+      let bi = labels[y * w + x];
+      for (let k = 0; k < votes.length; k++) if (votes[k] > votes[bi]) bi = k;
+      next[y * w + x] = bi;
+    }
+    labels = next;
+  }
+  // colours that only lived in thin lines or speckle are gone now: drop them
+  const after = new Array(cent.length).fill(0);
+  for (let i = 0; i < n; i++) after[labels[i]]++;
+  const keep = cent.map((_, k) => after[k] >= n * 0.006);
+  if (keep.some((k) => !k) && keep.some(Boolean)) {
+    const remap = new Uint8Array(cent.length);
+    const kept = [];
+    cent.forEach((c, k) => { if (keep[k]) { remap[k] = kept.length; kept.push(c); } });
+    cent.forEach((c, k) => {
+      if (keep[k]) return;
+      let bi = 0, bd = Infinity;
+      kept.forEach((kc, j) => { const d = d2(c, kc); if (d < bd) { bd = d; bi = j; } });
+      remap[k] = bi;
+    });
+    for (let i = 0; i < n; i++) labels[i] = remap[labels[i]];
+    cent.length = 0;
+    cent.push(...kept);
+  }
+  counts = new Array(cent.length).fill(0);
+  for (let i = 0; i < n; i++) counts[labels[i]]++;
+  // average RGB of each colour, for display
+  const rgb = cent.map(() => [0, 0, 0, 0]);
+  for (let i = 0; i < n; i++) {
+    const s = rgb[labels[i]];
+    s[0] += data[i * 4]; s[1] += data[i * 4 + 1]; s[2] += data[i * 4 + 2]; s[3]++;
+  }
+  const colors = cent.map((c, k) => ({ lab: c, hex: hex(rgb[k][3] ? rgb[k].slice(0, 3).map((v) => v / rgb[k][3]) : [128, 128, 128]), count: counts[k] }));
+  return { w, h, labels, colors };
+}
+
+/** Colour index → quilt role: darkest is dark, lightest is light, the rest by how much they're used. */
+export function roleMap(colors) {
+  const idx = colors.map((_, i) => i);
+  if (idx.length === 1) return ['light'];
+  const byL = [...idx].sort((a, b) => colors[a].lab[0] - colors[b].lab[0]);
+  const out = new Array(colors.length);
+  out[byL[0]] = 'dark';
+  out[byL[byL.length - 1]] = 'light';
+  const rest = byL.slice(1, -1).sort((a, b) => colors[b].count - colors[a].count);
+  rest.forEach((k, j) => { out[k] = ['medium', 'accent', 'ground'][j] || 'ground'; });
+  return out;
+}
+
+// ---- region -------------------------------------------------------------------------------
+/** Trim a plain frame, then look for the smallest repeat across and down. */
+export function autoRegion(q) {
+  const { w, h, labels } = q;
+  const L = (x, y) => labels[y * w + x];
+  // the frame colour is whatever fills most of the outer edge
+  const edge = new Array(q.colors.length).fill(0);
+  for (let x = 0; x < w; x++) { edge[L(x, 0)]++; edge[L(x, h - 1)]++; }
+  for (let y = 0; y < h; y++) { edge[L(0, y)]++; edge[L(w - 1, y)]++; }
+  const frame = edge.indexOf(Math.max(...edge));
+  const rowPlain = (y, x0, x1) => { let k = 0; for (let x = x0; x < x1; x++) if (L(x, y) === frame) k++; return k / (x1 - x0) > 0.92; };
+  const colPlain = (x, y0, y1) => { let k = 0; for (let y = y0; y < y1; y++) if (L(x, y) === frame) k++; return k / (y1 - y0) > 0.92; };
+  let x0 = 0, y0 = 0, x1 = w, y1 = h;
+  while (y0 < y1 - 8 && rowPlain(y0, x0, x1)) y0++;
+  while (y1 - 1 > y0 + 8 && rowPlain(y1 - 1, x0, x1)) y1--;
+  while (x0 < x1 - 8 && colPlain(x0, y0, y1)) x0++;
+  while (x1 - 1 > x0 + 8 && colPlain(x1 - 1, y0, y1)) x1--;
+  const bw = x1 - x0, bh = y1 - y0;
+  // A sampler (separate blocks with sashing or paper between): split on plain gaps and box each block
+  const blocks = splitBlocks(q, frame, x0, y0, x1, y1);
+  if (blocks.length >= 2) {
+    return { ...snapRegion(q, blocks[0]), blocks, trimmed: { x: x0, y: y0, w: bw, h: bh }, repeats: false };
+  }
+  const period = (len, other, horiz) => {
+    const lo = Math.max(4, Math.round(len * 0.08));
+    const hi = Math.round(len * 0.67);
+    const scores = [];
+    for (let d = lo; d <= hi; d++) {
+      let m = 0, t = 0;
+      for (let a = 0; a < other; a += 2) {
+        for (let b = 0; b + d < len; b += 2) {
+          const p = horiz ? L(x0 + b, y0 + a) : L(x0 + a, y0 + b);
+          const r = horiz ? L(x0 + b + d, y0 + a) : L(x0 + a, y0 + b + d);
+          if (p === r) m++;
+          t++;
+        }
+      }
+      scores.push([d, t ? m / t : 0]);
+    }
+    if (!scores.length) return len;
+    const best = Math.max(...scores.map((s) => s[1]));
+    if (best < 0.72) return len;
+    for (let i = 0; i < scores.length; i++) {
+      const [d, s] = scores[i];
+      const prev = scores[i - 1]?.[1] ?? -1;
+      const next = scores[i + 1]?.[1] ?? -1;
+      if (s >= best - 0.03 && s >= prev && s >= next) return d;
+    }
+    return len;
+  };
+  const pw = period(bw, bh, true);
+  const ph = period(bh, bw, false);
+  // snap the box to the seams: start on the strongest seam near the trimmed edge, end on the
+  // strongest seam near one repeat later (a frame that wasn't fully trimmed shifts everything)
+  const prof = seamProfiles(q, { x: x0, y: y0, w: bw, h: bh });
+  const strongest = (arr, a, b) => {
+    let bi = a;
+    for (let i = Math.max(1, a); i <= Math.min(arr.length - 1, b); i++) if (arr[i] > arr[bi] * 1.05) bi = i;
+    return bi;
+  };
+  // a good start has a seam both where it begins and one repeat later
+  const start = (arr, a0, len, per, repeats) => {
+    if (!repeats) return a0;
+    let bi = a0, bs = -1;
+    for (let i = a0; i <= a0 + Math.max(3, Math.round(len * 0.08)); i++) {
+      const sc = (arr[i] || 0) + Math.max(arr[i + per - 1] || 0, arr[i + per] || 0, arr[i + per + 1] || 0);
+      if (sc > bs * 1.05) { bs = sc; bi = i; }
+    }
+    return bi;
+  };
+  const sx = start(prof.cols, x0, bw, pw, pw < bw);
+  const sy = start(prof.rows, y0, bh, ph, ph < bh);
+  const ex = pw < bw ? strongest(prof.cols, sx + pw - 4, sx + pw + 4) : x1;
+  const ey = ph < bh ? strongest(prof.rows, sy + ph - 4, sy + ph + 4) : y1;
+  return { x: sx, y: sy, w: Math.max(4, ex - sx), h: Math.max(4, ey - sy), trimmed: { x: x0, y: y0, w: bw, h: bh }, repeats: pw < bw || ph < bh };
+}
+
+function splitBlocks(q, frame, x0, y0, x1, y1) {
+  const { w, labels } = q;
+  const gapCol = (x) => { let k = 0; for (let y = y0; y < y1; y++) if (labels[y * w + x] === frame) k++; return k / (y1 - y0) > 0.9; };
+  const gapRow = (y) => { let k = 0; for (let x = x0; x < x1; x++) if (labels[y * w + x] === frame) k++; return k / (x1 - x0) > 0.9; };
+  const runs = (a0, a1, isGap, minLen) => {
+    const out = [];
+    let s = null;
+    for (let i = a0; i <= a1; i++) {
+      const g = i === a1 || isGap(i);
+      if (!g && s === null) s = i;
+      if (g && s !== null) { if (i - s >= minLen) out.push([s, i]); s = null; }
+    }
+    return out;
+  };
+  // blocks on a sheet are about the same size: a dark stripe inside a block can look like a gap,
+  // so join pieces that are much smaller than the biggest to their smaller neighbour
+  const even = (segs) => {
+    const out = segs.map((x) => [...x]);
+    for (;;) {
+      if (out.length < 2) return out;
+      const lens = out.map(([a, b]) => b - a);
+      const max = Math.max(...lens);
+      let k = lens.indexOf(Math.min(...lens));
+      if (lens[k] >= max * 0.7) return out;
+      const left = k > 0 ? lens[k - 1] : Infinity;
+      const right = k < out.length - 1 ? lens[k + 1] : Infinity;
+      const j = left <= right ? k - 1 : k + 1;
+      const [a, b] = [Math.min(k, j), Math.max(k, j)];
+      out.splice(a, 2, [out[a][0], out[b][1]]);
+    }
+  };
+  const xs = even(runs(x0, x1, gapCol, 4)).filter(([a, b]) => b - a >= Math.max(6, (x1 - x0) * 0.08));
+  const ys = even(runs(y0, y1, gapRow, 4)).filter(([a, b]) => b - a >= Math.max(6, (y1 - y0) * 0.08));
+  if (xs.length * ys.length < 2) return [];
+  const boxes = [];
+  for (const [ya, yb] of ys) for (const [xa, xb] of xs) {
+    let k = 0;
+    for (let y = ya; y < yb; y++) for (let x = xa; x < xb; x++) if (labels[y * w + x] !== frame) k++;
+    if (k / ((xb - xa) * (yb - ya)) > 0.12) boxes.push({ x: xa, y: ya, w: xb - xa, h: yb - ya });
+  }
+  return boxes.length >= 2 ? boxes : [];
+}
+
+// ---- fitting ------------------------------------------------------------------------------
+function inRing(ring, [x, y]) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** Every distinct way a unit can split a cell, simplest first, as a slot per sample point. */
+export function makeMasks(units, transform) {
+  const pts = [];
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) pts.push([(i + 0.5) / S, (j + 0.5) / S]);
+  const seen = new Set();
+  const masks = [];
+  const cands = [];
+  for (const u of FIT_UNITS) {
+    if (!units[u]) continue;
+    for (const rotation of [0, 90, 180, 270]) cands.push({ unit: u, rotation, slots: units[u].slots });
+  }
+  cands.sort((a, b) => a.slots - b.slots);
+  for (const c of cands) {
+    const polys = units[c.unit].build().map((p) => ({ slot: p.slot, ring: p.ring.map((pt) => transform(pt, c.rotation, false)) }));
+    const slot = pts.map((p) => { const hit = polys.find((q) => inRing(q.ring, p)); return hit ? hit.slot : -1; });
+    // the same split with slots renamed is the same mask (roles are chosen per slot anyway)
+    const rename = new Map();
+    const key = slot.map((s) => (s < 0 ? '.' : (rename.has(s) || rename.set(s, rename.size), rename.get(s)))).join('');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    masks.push({ ...c, slot, used: rename.size });
+  }
+  return masks;
+}
+
+function cellSamples(q, region, n, r, c) {
+  const { w, labels } = q;
+  const cw = region.w / n, ch = region.h / n;
+  const out = new Array(S * S);
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+    const x = Math.min(q.w - 1, Math.max(0, Math.floor(region.x + (c + (i + 0.5) / S) * cw)));
+    const y = Math.min(q.h - 1, Math.max(0, Math.floor(region.y + (r + (j + 0.5) / S) * ch)));
+    out[j * S + i] = labels[y * w + x];
+  }
+  return out;
+}
+
+function fitCell(samples, masks, nColors) {
+  let best = null;
+  for (const m of masks) {
+    const counts = Array.from({ length: m.slots }, () => new Array(nColors).fill(0));
+    let total = 0;
+    for (let s = 0; s < samples.length; s++) { const sl = m.slot[s]; if (sl >= 0) { counts[sl][samples[s]]++; total++; } }
+    let hit = 0;
+    const pick = counts.map((cs) => { let bi = 0; for (let k = 1; k < cs.length; k++) if (cs[k] > cs[bi]) bi = k; hit += cs[bi]; return bi; });
+    const fit = total ? hit / total : 0;
+    // a split whose parts share one colour is really a plain square
+    const distinct = new Set(pick).size;
+    const score = fit - 0.025 * (distinct - 1) - (distinct < m.used ? 0.05 : 0) - (SHAPE_COST[m.unit] || 0);
+    if (!best || score > best.score) best = { unit: m.unit, rotation: m.rotation, colors: pick, fit, score };
+  }
+  return best;
+}
+
+/** Fit an N×N grid over the region. */
+export function fitBlock(q, region, n, masks) {
+  const roles = roleMap(q.colors);
+  const cells = [];
+  let fit = 0;
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const b = fitCell(cellSamples(q, region, n, r, c), masks, q.colors.length);
+    fit += b.fit;
+    const distinct = new Set(b.colors);
+    cells.push(distinct.size === 1
+      ? { unit: 'square', rotation: 0, flipX: false, roles: [roles[b.colors[0]]] }
+      : { unit: b.unit, rotation: b.rotation, flipX: false, roles: b.colors.map((k) => roles[k]) });
+  }
+  return { block: { grid: n, symmetry: 'none', cells }, fit: fit / (n * n) };
+}
+
+/** Where colour changes across the region: per column (vertical seams) and per row. */
+function seamProfiles(q, region) {
+  const { w, labels } = q;
+  const x0 = Math.max(1, Math.round(region.x)), y0 = Math.max(1, Math.round(region.y));
+  const x1 = Math.min(q.w - 1, Math.round(region.x + region.w)), y1 = Math.min(q.h - 1, Math.round(region.y + region.h));
+  const cols = new Float32Array(q.w), rows = new Float32Array(q.h);
+  // the region's own outer edge isn't counted: it's where the image's frame or background ends
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const v = labels[y * w + x];
+    if (x > x0 && v !== labels[y * w + x - 1]) cols[x]++;
+    if (y > y0 && v !== labels[(y - 1) * w + x]) rows[y]++;
+  }
+  return { cols, rows, x0, x1, y0, y1 };
+}
+
+/** How strongly the grid lines of an N×N split sit on real seams (1 ≈ no better than chance). */
+function seamScore(prof, region, n) {
+  if (n < 2) return 1;
+  const along = (arr, a0, a1, start, len) => {
+    let mean = 0;
+    for (let i = a0 + 1; i < a1; i++) mean += arr[i];
+    mean /= Math.max(1, a1 - a0 - 1);
+    if (!mean) return 1;
+    let on = 0;
+    for (let k = 1; k < n; k++) {
+      const c = Math.round(start + (k * len) / n);
+      on += Math.max(arr[c - 1] || 0, arr[c] || 0, arr[c + 1] || 0);
+    }
+    return on / (n - 1) / mean;
+  };
+  return (along(prof.cols, prof.x0, prof.x1, region.x, region.w) + along(prof.rows, prof.y0, prof.y1, region.y, region.h)) / 2;
+}
+
+/** Try grids from 1×1 up and keep the simplest one that explains the image well,
+ *  favouring grids whose lines fall on the seams. */
+export function bestGrid(q, region, masks, maxN = 24) {
+  const lim = Math.max(1, Math.min(maxN, Math.floor(Math.min(region.w, region.h) / 4)));
+  const prof = seamProfiles(q, region);
+  let best = null;
+  const tried = [];
+  for (let n = 1; n <= lim; n++) {
+    const r = fitBlock(q, region, n, masks);
+    const seams = seamScore(prof, region, n);
+    const score = r.fit + 0.035 * Math.min(seams, 4) - 0.004 * n;
+    tried.push({ n, fit: r.fit, seams, score });
+    if (!best || score > best.score) best = { ...r, n, score };
+  }
+  return { ...best, tried };
+}
+
+/** The image's colours as a palette for the roles they were given. */
+export function paletteFrom(q) {
+  const roles = roleMap(q.colors);
+  const out = {};
+  q.colors.forEach((c, k) => { if (!out[roles[k]]) out[roles[k]] = c.hex; });
+  // every role needs a colour: reuse the nearest-in-lightness one
+  for (const r of ROLES) if (!out[r]) out[r] = r === 'ground' ? out.light || out.medium : r === 'accent' ? out.medium || out.dark : out.medium || out.dark || out.light;
+  return out;
+}
+
+/** Nudge each edge of a hand-drawn box onto the nearest strong seam (within a few pixels). */
+export function snapRegion(q, region) {
+  const pad = Math.max(3, Math.round(Math.min(region.w, region.h) * 0.06));
+  const grow = { x: Math.max(0, region.x - pad - 1), y: Math.max(0, region.y - pad - 1) };
+  grow.w = Math.min(q.w, region.x + region.w + pad + 1) - grow.x;
+  grow.h = Math.min(q.h, region.y + region.h + pad + 1) - grow.y;
+  const prof = seamProfiles(q, grow);
+  const near = (arr, c) => {
+    let bi = Math.round(c), bv = -1;
+    for (let i = Math.round(c - pad); i <= Math.round(c + pad); i++) {
+      const v = (arr[i] || 0) - Math.abs(i - c) * 0.5; // prefer closer seams on ties
+      if (v > bv) { bv = v; bi = i; }
+    }
+    return bv > 0 ? bi : Math.round(c);
+  };
+  let x0 = near(prof.cols, region.x), x1 = near(prof.cols, region.x + region.w);
+  let y0 = near(prof.rows, region.y), y1 = near(prof.rows, region.y + region.h);
+  if (x1 - x0 <= 4 || y1 - y0 <= 4) return region;
+  // peel off plain frames (sashing, a mat around a block): up to two, each one colour all round
+  const L = (x, y) => q.labels[y * q.w + x];
+  for (let ring = 0; ring < 2; ring++) {
+    const counts = new Map();
+    for (let x = x0; x < x1; x++) for (const y of [y0, y1 - 1]) counts.set(L(x, y), (counts.get(L(x, y)) || 0) + 1);
+    for (let y = y0; y < y1; y++) for (const x of [x0, x1 - 1]) counts.set(L(x, y), (counts.get(L(x, y)) || 0) + 1);
+    const [frame, fc] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (fc < 2 * ((x1 - x0) + (y1 - y0)) * 0.7) break;
+    const plainRow = (y) => { let k = 0; for (let x = x0; x < x1; x++) if (L(x, y) === frame) k++; return k / (x1 - x0) > 0.88; };
+    const plainCol = (x) => { let k = 0; for (let y = y0; y < y1; y++) if (L(x, y) === frame) k++; return k / (y1 - y0) > 0.88; };
+    const was = [x0, y0, x1, y1];
+    let [a0, b0, a1, b1] = was;
+    while (b1 - b0 > 8 && plainRow(b0)) b0++;
+    while (b1 - b0 > 8 && plainRow(b1 - 1)) b1--;
+    while (a1 - a0 > 8 && plainCol(a0)) a0++;
+    while (a1 - a0 > 8 && plainCol(a1 - 1)) a1--;
+    // a real frame goes all the way round at a similar width; otherwise it's the block's own edge
+    const sides = [b0 - was[1], was[3] - b1, a0 - was[0], was[2] - a1];
+    if (Math.min(...sides) < 1 || Math.max(...sides) > 3 * Math.min(...sides) + 2) break;
+    [x0, y0, x1, y1] = [a0, b0, a1, b1];
+  }
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+/** An N×N block as SVG, `tile` copies across and down. */
+export function blockSvg(block, roles, { tile = 1, size = '100%' } = {}) {
+  const n = block.grid;
+  let body = '';
+  for (let ty = 0; ty < tile; ty++) for (let tx = 0; tx < tile; tx++) {
+    block.cells.forEach((cell, k) => {
+      const r = Math.floor(k / n) + ty * n;
+      const c = (k % n) + tx * n;
+      const def = UNITS[cell.unit] || UNITS.square;
+      for (const sub of def.build(cell.count)) {
+        const fill = roles[cell.roles[sub.slot % cell.roles.length]] || '#999';
+        const pts = sub.ring.map((p) => transformUnitPoint(p, cell.rotation, cell.flipX)).map(([x, y]) => `${(c + x).toFixed(3)},${(r + y).toFixed(3)}`).join(' ');
+        body += `<polygon points="${pts}" fill="${fill}" stroke="${fill}" stroke-width="0.02" stroke-linejoin="round"/>`;
+      }
+    });
+  }
+  const side = n * tile;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${side} ${side}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid meet">${body}</svg>`;
+}
+
