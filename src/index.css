@@ -249,3 +249,7 @@ body .uppercase.tracking-wide {
 .gen-panel .bg-amber-50 :is(.text-stone-400, .text-stone-500, .text-stone-600, .text-stone-700) {
   color: color-mix(in srgb, var(--gen-sel-fg) 70%, transparent);
 }
+[data-gen='rug'] {
+  --gen: #6a4bd8;
+  --gen-soft: #e9e4fb;
+}

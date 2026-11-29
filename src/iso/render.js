@@ -336,13 +336,13 @@ const modelOf = (design) => ({ blocks: design.blocks || [], shapes: design.shape
  * A whole design as an SVG string.
  * design: { blocks, shapes, style: { mode, grid, rot } }; opts: { widthIn, pad, defaultColor }
  */
-export function isoSvg(design, { widthIn = null, pad = 0.6, defaultColor } = {}) {
+export function isoSvg(design, { widthIn = null, pad = 0.6, defaultColor, bare = false } = {}) {
   const st = design.style || {};
   const faces = isoFaces(modelOf(design), { rot: st.rot || 0, style: st.mode || 'line', defaultColor });
   const b = facesBounds(faces);
   const box = { x: b.x - pad, y: b.y - pad, w: b.w + 2 * pad, h: b.h + 2 * pad };
   const size = widthIn ? `width="${widthIn}in" height="${f3((widthIn * box.h) / box.w)}in"` : 'width="100%" height="100%" preserveAspectRatio="xMidYMid meet"';
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${f3(box.x)} ${f3(box.y)} ${f3(box.w)} ${f3(box.h)}" ${size}><rect x="${f3(box.x)}" y="${f3(box.y)}" width="${f3(box.w)}" height="${f3(box.h)}" fill="#ffffff"/>${gridSvg(box, st.grid || 'none')}${facesMarkup(faces, STYLES[st.mode || 'line'].stroke, st.stroke || LINE_W)}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${f3(box.x)} ${f3(box.y)} ${f3(box.w)} ${f3(box.h)}" ${size}>${bare ? '' : `<rect x="${f3(box.x)}" y="${f3(box.y)}" width="${f3(box.w)}" height="${f3(box.h)}" fill="#ffffff"/>${gridSvg(box, st.grid || 'none')}`}${facesMarkup(faces, STYLES[st.mode || 'line'].stroke, st.stroke || LINE_W)}</svg>`;
 }
 
 /**

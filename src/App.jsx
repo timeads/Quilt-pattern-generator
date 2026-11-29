@@ -33,6 +33,7 @@ import {
 import { round, closeRing, sampleArc, transformUnitPoint, mkPoly, UNITS } from './quilt/units.js';
 import BlockImport from './quilt/BlockImport.jsx';
 import BlockCreator from './quilt/BlockCreator.jsx';
+import RugApp from './rug/RugApp.jsx';
 import { blockSvg, treeRects, treeSvg, varyTree, traceSvg, varyTrace } from './quilt/analyze.js';
 
 // ============================================================================
@@ -1588,7 +1589,7 @@ export default function PatternRecipesStudio() {
   const [generator, setGenerator] = useState(() => {
     try {
       const v = localStorage.getItem('prs.generator');
-      return v === 'cuts' || v === 'iso' || v === 'gallery' ? v : 'quilt';
+      return ['cuts', 'iso', 'rug', 'gallery'].includes(v) ? v : 'quilt';
     } catch {
       return 'quilt';
     }
@@ -1672,6 +1673,8 @@ export default function PatternRecipesStudio() {
   const myBlocks = useMemo(() => blocksLib.items.filter((b) => b.spec.kind !== 'layout'), [blocksLib.items]);
   const myLayouts = useMemo(() => blocksLib.items.filter((b) => b.spec.kind === 'layout'), [blocksLib.items]);
   const isoDesigns = useMemo(() => isoLib.items.filter((r) => r.spec.type === 'iso'), [isoLib.items]);
+  // rugs made in the Rug editor from designs of every tool
+  const rugLib = useSyncedCollection({ storageKey: 'prs.rugs.v1', table: 'rug_library', session });
   const [isoIntent, setIsoIntent] = useState(null);
   const clearIsoIntent = useCallback(() => setIsoIntent(null), []);
   const [cutsIntent, setCutsIntent] = useState(null);
@@ -2121,6 +2124,7 @@ export default function PatternRecipesStudio() {
               { id: 'quilt', label: 'Quilt', short: 'Quilt', icon: Grid, pill: '#0E5E6F', bg: '#0E5E6F', fg: '#fff' },
               { id: 'cuts', label: 'Paper Cuts', short: 'Cuts', icon: Scissors, pill: '#C2285A', bg: '#C2285A', fg: '#fff' },
               { id: 'iso', label: 'Isometric', short: 'Iso', icon: Box, pill: '#E0A51E', bg: '#FFC43D', fg: '#141518' },
+              { id: 'rug', label: 'Rug', short: 'Rug', icon: Layers, pill: '#6A4BD8', bg: '#6A4BD8', fg: '#fff' },
               { id: 'gallery', label: `Gallery ${library.length + cutDesigns.length + isoDesigns.length}`, short: 'Gallery', icon: Images, pill: '#141518', bg: '#141518', fg: '#fff' },
             ].map(({ id, label, short, icon: Icon, pill, bg, fg }) => (
               <button
@@ -2222,6 +2226,18 @@ export default function PatternRecipesStudio() {
           onGoQuilt={() => setGenerator('quilt')}
           onGoCuts={() => setGenerator('cuts')}
           onGoIso={() => setGenerator('iso')}
+        />
+      ) : generator === 'rug' ? (
+        <RugApp
+          lib={rugLib}
+          quilts={library}
+          cutDesigns={cutDesigns}
+          isoDesigns={isoDesigns}
+          blocks={myBlocks}
+          layouts={myLayouts}
+          roles={customRoles}
+          renderQuilt={thumbFor}
+          onNotice={(text) => setNotice({ text, noOpen: true })}
         />
       ) : generator === 'iso' ? (
         <IsoApp
