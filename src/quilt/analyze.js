@@ -547,7 +547,25 @@ export function snapRegion(q, region) {
 }
 
 /** An N×N block as SVG, `tile` copies across and down. */
+let clipSeq = 0;
 export function blockSvg(block, roles, { tile = 1, size = '100%' } = {}) {
+  if (block.free?.length) {
+    // grid (or traced) block underneath, free shapes on top
+    const base = blockSvg({ ...block, free: null }, roles, { tile, size });
+    const n = block.trace ? 1 : block.grid;
+    // each copy's free shapes are cropped at that copy's edge (as in the quilt)
+    const cid = `fc${(clipSeq = (clipSeq + 1) % 1e9)}`;
+    let top = `<defs><clipPath id="${cid}"><rect x="0" y="0" width="${n}" height="${n}"/></clipPath></defs>`;
+    for (let ty = 0; ty < tile; ty++) for (let tx = 0; tx < tile; tx++) {
+      top += `<g transform="translate(${tx * n} ${ty * n})"><g clip-path="url(#${cid})">`;
+      for (const f of block.free) {
+        const c = roles[f.role] || '#999';
+        top += `<path d="M${f.pts.map(([x, y]) => `${(x * n).toFixed(3)} ${(y * n).toFixed(3)}`).join('L')}Z" fill="${c}" stroke="${c}" stroke-width="${(0.004 * n).toFixed(4)}"/>`;
+      }
+      top += '</g></g>';
+    }
+    return base.replace(/<\/svg>$/, `${top}</svg>`);
+  }
   if (block.trace) {
     let body = '';
     for (let ty = 0; ty < tile; ty++) for (let tx = 0; tx < tile; tx++) {

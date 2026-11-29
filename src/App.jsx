@@ -725,11 +725,14 @@ function buildBlock(rng, blockId, gridSize, symmetry) {
 function rotateBlockSpec(block, steps) {
   let cur = block;
   const k = ((steps % 4) + 4) % 4;
+  const turnPts = (pts) => pts.map((p) => { let q = p; for (let i = 0; i < k; i++) q = [1 - q[1], q[0]]; return q; });
+  // free shapes drawn over the grid turn with the block
+  const free = block.free && k ? block.free.map((f) => ({ ...f, pts: turnPts(f.pts) })) : block.free;
   if (block.trace && k) {
     // traced block: turn the outlines a quarter round k times about the block centre
-    const turn = ([x, y]) => [1 - y, x];
-    return { ...block, trace: block.trace.map((r) => ({ ...r, pts: r.pts.map((p) => { let q = p; for (let i = 0; i < k; i++) q = turn(q); return q; }) })) };
+    return { ...block, free, trace: block.trace.map((r) => ({ ...r, pts: turnPts(r.pts) })) };
   }
+  if (free !== block.free) cur = { ...cur, free };
   for (let s = 0; s < k; s++) {
     const n = cur.grid;
     const next = new Array(n * n);
@@ -745,6 +748,16 @@ function rotateBlockSpec(block, steps) {
 }
 
 function instantiateBlock(block, x, y, w, h, prefix) {
+  // free shapes are cropped at the block's edge, so they don't spill onto neighbouring blocks
+  const box = closeRing([[x, y], [x + w, y], [x + w, y + h], [x, y + h]]);
+  const free = (block.free || [])
+    .map((f, i) => ({
+      id: `${prefix}_f${i}`,
+      role: f.role,
+      rings: [clipRingToConvexPolygon(closeRing(f.pts.map(([u, v]) => [x + u * w, y + v * h])), box)],
+    }))
+    .filter((f) => f.rings[0].length >= 4);
+  if (free.length) return [...instantiateBlock({ ...block, free: null }, x, y, w, h, prefix), ...free];
   if (block.trace) {
     // traced from a reference: its own outlines (curves kept), largest first, smaller on top
     return block.trace.map((r, i) => ({
@@ -3257,6 +3270,9 @@ export default function PatternRecipesStudio() {
       {creatorOpen && (
         <BlockCreator
           roles={customRoles}
+          cutDesigns={cutDesigns}
+          cuts={cutsLib.items.filter((r) => r.spec.type === 'cut')}
+          isoDesigns={isoDesigns}
           initial={creatorOpen.rec ? { id: creatorOpen.rec.id, name: creatorOpen.rec.spec.name, block: creatorOpen.rec.spec.block } : null}
           presets={[
             ...myBlocks.filter((b) => !b.spec.block.trace).map((b) => ({ id: `mine:${b.id}`, name: `${b.spec.name} (mine)`, block: b.spec.block })),
