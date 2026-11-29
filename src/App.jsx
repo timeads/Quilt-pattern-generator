@@ -584,6 +584,54 @@ const TRADITIONAL_BLOCKS = {
       ['square', 0, ['light']], ['flying-geese', 0, ['dark', 'light']], ['square', 0, ['light']],
     ],
   },
+  // ---- Modern blocks
+  'modern-plus': {
+    name: 'Swiss Cross / Plus (3×3, modern)',
+    grid: 3,
+    symmetry: 'D4',
+    pattern: [
+      ['square', 0, ['light']], ['square', 0, ['dark']], ['square', 0, ['light']],
+      ['square', 0, ['dark']], ['square', 0, ['dark']], ['square', 0, ['dark']],
+      ['square', 0, ['light']], ['square', 0, ['dark']], ['square', 0, ['light']],
+    ],
+  },
+  'modern-chevron': {
+    name: 'Chevron (2×2, modern)',
+    grid: 2,
+    symmetry: 'none',
+    pattern: [
+      // the dark halves meet across the row join, making a continuous V band
+      ['hst', 270, ['dark', 'light']], ['hst', 180, ['dark', 'light']],
+      ['hst', 90, ['dark', 'light']], ['hst', 0, ['dark', 'light']],
+    ],
+  },
+  'modern-bauhaus': {
+    name: 'Bauhaus Quarter Circles (2×2, modern)',
+    grid: 2,
+    symmetry: 'none',
+    pattern: [
+      ['quarter-circle-fan', 0, ['accent', 'light', 'dark']], ['quarter-circle-fan', 90, ['dark', 'accent', 'light']],
+      ['quarter-circle-fan', 270, ['medium', 'light', 'accent']], ['quarter-circle-fan', 180, ['light', 'dark', 'medium']],
+    ],
+  },
+  'modern-geese': {
+    name: 'Flying Geese Column (2×2, modern)',
+    grid: 2,
+    symmetry: 'none',
+    pattern: [
+      ['flying-geese', 0, ['dark', 'light']], ['flying-geese', 0, ['accent', 'light']],
+      ['flying-geese', 0, ['accent', 'light']], ['flying-geese', 0, ['dark', 'light']],
+    ],
+  },
+  'modern-economy': {
+    name: 'Economy Block (2×2, modern)',
+    grid: 2,
+    symmetry: 'none',
+    pattern: [
+      ['square-in-square', 0, ['accent', 'dark']], ['square-in-square', 0, ['dark', 'light']],
+      ['square-in-square', 0, ['dark', 'light']], ['square-in-square', 0, ['accent', 'dark']],
+    ],
+  },
   'double-x': {
     name: 'Double X (3×3)',
     grid: 3,
@@ -611,6 +659,27 @@ const PALETTES = [
     id: 'indigo-madder',
     name: 'Indigo & Madder (Approx.)',
     roles: { dark: '#1E3148', medium: '#9E3B33', light: '#EFE8D8', accent: '#C89D54', ground: '#DFD5C0' },
+  },
+  // Modern solids (approximations of common quilting solids)
+  {
+    id: 'modern-solids',
+    name: 'Modern Solids',
+    roles: { dark: '#2B2D33', medium: '#E2725B', light: '#F5F2EA', accent: '#E8B33C', ground: '#3F8C8C' },
+  },
+  {
+    id: 'gees-bend-denim',
+    name: "Gee's Bend Denim (Approx.)",
+    roles: { dark: '#24324B', medium: '#A64B2A', light: '#E9E0CC', accent: '#6F8FB3', ground: '#7A5A3A' },
+  },
+  {
+    id: 'scandi-minimal',
+    name: 'Scandi Minimal',
+    roles: { dark: '#1F1F1F', medium: '#9A9A96', light: '#F4F2EE', accent: '#E3B5A4', ground: '#D9CFC1' },
+  },
+  {
+    id: 'bauhaus-primary',
+    name: 'Bauhaus Primary',
+    roles: { dark: '#1B1B1B', medium: '#C8322A', light: '#F1EBDD', accent: '#F2C230', ground: '#2155A3' },
   },
 ];
 
@@ -1486,6 +1555,28 @@ function renderSvgString(spec, shapes, viewMode, mirrored, forDownload = false) 
 // ============================================================================
 // 6. FULL STUDIO UI (Phases 1–6)
 // ============================================================================
+// Starting points to iterate from: historic Winterthur seeds and modern quilting traditions.
+// Each sets the block, layout, border, mode and palette, plus a seed for the random choices.
+const SEED_LIBRARY = [
+  { id: 'winterthur-1894', group: 'Winterthur (historic)', name: 'Winterthur 1894 · Shoofly', note: 'The studio default: Shoofly blocks joined edge to edge with a plain border.', preset: { blockId: 'shoofly', setting: 'straight', borderStyle: 'plain', mode: 'strict', paletteId: 'indigo-madder' } },
+  { id: 'olympia-1894', group: 'Winterthur (historic)', name: 'Olympia Clipping (1894)', note: 'Three values, one held constant; fence-rail setting.', preset: { blockId: 'olympia', setting: 'fence-rail', borderStyle: 'plain', mode: 'strict', paletteId: 'diamond-dyes' } },
+  { id: 'uncle-sam-1894', group: 'Winterthur (historic)', name: "Uncle Sam's Favorite (1894)", note: 'Medium cross, dark half-squares, light remainder; worm-fence setting.', preset: { blockId: 'uncle-sams-favorite', setting: 'worm-fence', borderStyle: 'plain', mode: 'strict', paletteId: 'diamond-dyes' } },
+  { id: 'churn-dash-1890s', group: 'Winterthur (historic)', name: 'Churn Dash, sashed', note: 'Churn Dash blocks set with sashing strips and corner squares.', preset: { blockId: 'churn-dash', setting: 'sashing', borderStyle: 'plain', mode: 'strict', paletteId: 'hooked-1920s' } },
+  { id: 'barn-raising', group: 'Winterthur (historic)', name: 'Log Cabin, Barn Raising', note: 'Log cabin blocks turned outward from the centre.', preset: { blockId: 'log-cabin', setting: 'barn-raising', borderStyle: 'sawtooth', mode: 'strict', paletteId: 'hooked-1920s' } },
+  { id: 'ohio-star-medallion', group: 'Winterthur (historic)', name: 'Ohio Star Medallion', note: 'A central star framed by successive borders.', preset: { blockId: 'ohio-star', setting: 'medallion', borderStyle: 'piano-keys', mode: 'strict', paletteId: 'indigo-madder' } },
+  { id: 'gees-bend-housetop', group: 'Modern', name: "Gee's Bend Housetop", note: 'Improvised concentric squares, after the Housetop quilts of Gee\'s Bend.', preset: { blockId: 'nine-patch', setting: 'straight', borderStyle: 'none', mode: 'improvisational', gridJitter: 30, stripVariance: 30, symmetryBreak: 80, colorRuleBreak: 25, paletteId: 'gees-bend-denim' } },
+  { id: 'bricklayer-improv', group: 'Modern', name: 'Bricklayer / Improv Strips', note: 'Irregular hand-cut strips, wider and narrower as they come.', preset: { blockId: 'nine-patch', setting: 'straight', borderStyle: 'none', mode: 'improvisational', gridJitter: 20, stripVariance: 80, symmetryBreak: 20, colorRuleBreak: 30, paletteId: 'gees-bend-denim' } },
+  { id: 'wonky-log-cabin', group: 'Modern', name: 'Wonky Log Cabin', note: 'Log cabin blocks pieced off-square, no border.', preset: { blockId: 'log-cabin', setting: 'straight', borderStyle: 'none', mode: 'improvisational', gridJitter: 55, stripVariance: 40, symmetryBreak: 30, colorRuleBreak: 35, paletteId: 'modern-solids' } },
+  { id: 'wonky-stars', group: 'Modern', name: 'Wonky Stars', note: 'Sawtooth stars with the points slightly off.', preset: { blockId: 'sawtooth-star', setting: 'straight', borderStyle: 'none', mode: 'improvisational', gridJitter: 45, stripVariance: 30, symmetryBreak: 20, colorRuleBreak: 20, paletteId: 'modern-solids' } },
+  { id: 'swiss-cross', group: 'Modern', name: 'Swiss Cross / Plus', note: 'Bold plus signs on a quiet ground, no border.', preset: { blockId: 'modern-plus', setting: 'alternate-plain', borderStyle: 'none', mode: 'strict', paletteId: 'scandi-minimal' } },
+  { id: 'modern-chevron', group: 'Modern', name: 'Chevron', note: 'Half-square triangles turned into zigzag rows.', preset: { blockId: 'modern-chevron', setting: 'straight', borderStyle: 'none', mode: 'strict', paletteId: 'modern-solids' } },
+  { id: 'bauhaus-circles', group: 'Modern', name: 'Bauhaus Quarter Circles', note: 'Quarter circles in primary colours, edge to edge.', preset: { blockId: 'modern-bauhaus', setting: 'straight', borderStyle: 'none', mode: 'strict', paletteId: 'bauhaus-primary' } },
+  { id: 'geese-in-flight', group: 'Modern', name: 'Geese in Flight', note: 'Flying geese columns with plenty of negative space.', preset: { blockId: 'modern-geese', setting: 'strippy', borderStyle: 'none', mode: 'strict', paletteId: 'scandi-minimal' } },
+  { id: 'economy-grid', group: 'Modern', name: 'Economy Grid', note: 'Square-in-square economy blocks in solids.', preset: { blockId: 'modern-economy', setting: 'straight', borderStyle: 'none', mode: 'strict', paletteId: 'modern-solids' } },
+  { id: 'modern-crazy', group: 'Modern', name: 'Modern Crazy Quilt', note: 'Crazy-quilt shards in solids, fairly even pieces.', preset: { blockId: 'nine-patch', setting: 'straight', borderStyle: 'plain', mode: 'chaotic', chaoticSub: 'crazy', pieces: 26, evenness: 45, paletteId: 'bauhaus-primary' } },
+  { id: 'fractured', group: 'Modern', name: 'Fractured Planes', note: 'Straight cuts across the whole quilt, after modern "slash" quilts.', preset: { blockId: 'nine-patch', setting: 'straight', borderStyle: 'none', mode: 'chaotic', chaoticSub: 'fracture', pieces: 22, paletteId: 'modern-solids' } },
+];
+
 const INITIAL_SOURCES = [
   {
     id: 'src_olympia',
@@ -1532,7 +1623,7 @@ export default function PatternRecipesStudio() {
   const [borderStyle, setBorderStyle] = useState('plain');
   const [rugIdx, setRugIdx] = useState(0);
   const [paletteId, setPaletteId] = useState('indigo-madder');
-  const [customRoles, setCustomRoles] = useState({ ...PALETTES[2].roles });
+  const [customRoles, setCustomRoles] = useState({ ...PALETTES.find((x) => x.id === 'indigo-madder').roles });
   const [savedPalettes, setSavedPalettes] = useState(loadSavedPalettes);
   const [paletteCount, setPaletteCount] = useState(0);
   const allPalettes = useMemo(() => [...PALETTES, ...savedPalettes], [savedPalettes]);
@@ -1794,6 +1885,33 @@ export default function PatternRecipesStudio() {
     const previewSvg = renderSvgString(currentSpec, shapes, viewMode, mirrored, false);
     return { shapes, constraints, periodText, yarnRows, previewSvg };
   }, [currentSpec, viewMode, mirrored]);
+
+  // Pick a starting seed (historic or modern): applies its whole preset, then batches iterate from it
+  const [seedPresetId, setSeedPresetId] = useState('winterthur-1894');
+  const applySeedPreset = (id, { randomize = false } = {}) => {
+    const sd = SEED_LIBRARY.find((x) => x.id === id);
+    if (!sd) return;
+    const pr = sd.preset;
+    setSeedPresetId(id);
+    setBlockId(pr.blockId);
+    setSetting(pr.setting);
+    setBorderStyle(pr.borderStyle);
+    setMode(pr.mode);
+    if (pr.chaoticSub) setChaoticSub(pr.chaoticSub);
+    if (pr.gridJitter != null) setGridJitter(pr.gridJitter);
+    if (pr.stripVariance != null) setStripVariance(pr.stripVariance);
+    if (pr.symmetryBreak != null) setSymmetryBreak(pr.symmetryBreak);
+    if (pr.colorRuleBreak != null) setColorRuleBreak(pr.colorRuleBreak);
+    if (pr.pieces != null) setPieces(pr.pieces);
+    if (pr.evenness != null) setEvenness(pr.evenness);
+    if (pr.paletteId) handleSelectPalette(pr.paletteId);
+    setSeed(randomize ? `${sd.id}-${Math.floor(Math.random() * 100000)}` : sd.id);
+    setActiveId(null);
+  };
+  const randomSeedPreset = () => {
+    const others = SEED_LIBRARY.filter((x) => x.id !== seedPresetId);
+    applySeedPreset(others[Math.floor(Math.random() * others.length)].id, { randomize: true });
+  };
 
   const handleSelectPalette = (id) => {
     setPaletteId(id);
@@ -2361,7 +2479,29 @@ export default function PatternRecipesStudio() {
 
           {/* Seed, Name-as-Brief & Batch */}
           <div className="space-y-2 pt-3 border-t border-stone-200">
-            <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Seed & Name-as-Brief</div>
+            <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Start From (Seed)</div>
+            <select
+              value={seedPresetId}
+              onChange={(e) => applySeedPreset(e.target.value)}
+              className="w-full border border-stone-300 bg-white rounded px-2 py-1.5"
+              aria-label="Starting seed"
+            >
+              {['Winterthur (historic)', 'Modern'].map((g) => (
+                <optgroup key={g} label={g}>
+                  {SEED_LIBRARY.filter((x) => x.group === g).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                </optgroup>
+              ))}
+            </select>
+            <p className="text-stone-500 leading-snug">{SEED_LIBRARY.find((x) => x.id === seedPresetId)?.note} Batches iterate from this seed.</p>
+            <button
+              type="button"
+              onClick={randomSeedPreset}
+              className="w-full py-1.5 border border-stone-300 bg-white rounded hover:bg-stone-100 flex items-center justify-center gap-1.5"
+              title="Pick a different starting seed at random"
+            >
+              <Shuffle className="w-3.5 h-3.5" /> Random seed
+            </button>
+            <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold pt-1">Variation & Name-as-Brief</div>
             <div className="flex gap-1">
               <input
                 value={seed}
@@ -2370,9 +2510,9 @@ export default function PatternRecipesStudio() {
               />
               <button
                 type="button"
-                onClick={() => { setSeed(`wt-${Math.floor(Date.now() % 100000)}`); setActiveId(null); }}
+                onClick={() => { setSeed(`${seedPresetId}-${Math.floor(Math.random() * 100000)}`); setActiveId(null); }}
                 className="px-2 border border-stone-300 bg-white rounded hover:bg-stone-100"
-                title="Randomize seed"
+                title="New variation of this seed"
               >
                 <Shuffle className="w-3.5 h-3.5" />
               </button>
