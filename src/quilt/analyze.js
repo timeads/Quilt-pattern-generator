@@ -6,8 +6,9 @@
 //  4. bestGrid: try every N and keep the simplest grid that fits well
 
 import { UNITS, transformUnitPoint } from './units.js';
+import { simplify as dpSimplify } from '../cuts/geometry.js';
 
-const MAX_SIDE = 420;
+const MAX_SIDE = 560;
 const ROLES = ['dark', 'medium', 'light', 'accent', 'ground'];
 // Units the fitter may use (ones that take a strip count are left out: the grid itself makes strips)
 const FIT_UNITS = ['square', 'hst', 'rect-half', 'qst', 'flying-geese', 'square-in-square', 'snowball', 'quarter-circle-fan', 'drunkards-path', 'diamond', 'kite'];
@@ -547,6 +548,16 @@ export function snapRegion(q, region) {
 
 /** An N×N block as SVG, `tile` copies across and down. */
 export function blockSvg(block, roles, { tile = 1, size = '100%' } = {}) {
+  if (block.trace) {
+    let body = '';
+    for (let ty = 0; ty < tile; ty++) for (let tx = 0; tx < tile; tx++) {
+      for (const r of block.trace) {
+        const f = roles[r.role] || '#999';
+        body += `<path d="M${r.pts.map(([x, y]) => `${(tx + x).toFixed(3)} ${(ty + y).toFixed(3)}`).join('L')}Z" fill="${f}" stroke="${f}" stroke-width="0.004"/>`;
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${tile} ${tile}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid meet">${body}</svg>`;
+  }
   const n = block.grid;
   let body = '';
   for (let ty = 0; ty < tile; ty++) for (let tx = 0; tx < tile; tx++) {
@@ -759,4 +770,190 @@ export function neighbourPattern(q, region) {
     setting: turned ? 'fence-rail' : half ? 'light-and-dark' : 'straight',
     colourVary: out.some((o) => !o.sameColours),
   };
+}
+
+
+// ---- tracing: keep the real outlines (curves, diagonals) -----------------------------------
+// Each patch of one colour is followed round its edge, sharp corners are kept, the runs between
+// corners are smoothed (so arcs come out as arcs, not stair steps) and simplified. Shapes are
+// stored largest first: smaller shapes sit on top, which fills any holes correctly.
+
+function traceOuter(mask, w, h, start) {
+  const DX = [1, 1, 0, -1, -1, -1, 0, 1];
+  const DY = [0, 1, 1, 1, 0, -1, -1, -1];
+  const at = (x, y) => x >= 0 && y >= 0 && x < w && y < h && mask[y * w + x] === 1;
+  const sx = start % w, sy = (start / w) | 0;
+  const pts = [[sx, sy]];
+  let cx = sx, cy = sy, back = 4, firstMove = -1;
+  for (let steps = 0; steps < w * h * 4; steps++) {
+    let moved = false;
+    for (let i = 1; i <= 8; i++) {
+      const d = (back + i) % 8;
+      const nx = cx + DX[d], ny = cy + DY[d];
+      if (at(nx, ny)) {
+        const pd = (back + i - 1 + 8) % 8;
+        const bx = cx + DX[pd] - nx, by = cy + DY[pd] - ny;
+        back = DX.findIndex((v, k) => v === bx && DY[k] === by);
+        if (back < 0) back = (d + 4) % 8;
+        if (cx === sx && cy === sy) {
+          if (firstMove === d && pts.length > 2) return pts.slice(0, -1);
+          if (firstMove < 0) firstMove = d;
+        }
+        cx = nx; cy = ny; moved = true;
+        pts.push([cx, cy]);
+        break;
+      }
+    }
+    if (!moved) return pts;
+  }
+  return pts;
+}
+
+/** Smooth a pixel outline between its corners. smooth 0…1. */
+function smoothOutline(pts, smooth) {
+  const n = pts.length;
+  if (n < 8) return pts;
+  const k = 4;
+  const P = (i) => pts[((i % n) + n) % n];
+  // turning angle at each point, measured over a few pixels either side
+  const ang = pts.map((_, i) => {
+    const [ax, ay] = P(i - k), [bx, by] = P(i), [cx, cy] = P(i + k);
+    const a1 = Math.atan2(by - ay, bx - ax), a2 = Math.atan2(cy - by, cx - bx);
+    let d = Math.abs(a2 - a1);
+    if (d > Math.PI) d = 2 * Math.PI - d;
+    return d;
+  });
+  const corner = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (ang[i] < 0.62) continue; // ~35°
+    let peak = true;
+    for (let j = -k; j <= k && peak; j++) if (j && ang[((i + j) % n + n) % n] > ang[i]) peak = false;
+    if (peak) corner[i] = 1;
+  }
+  let cur = pts.map(([x, y]) => [x, y]);
+  const passes = Math.round(2 + smooth * 10);
+  for (let p = 0; p < passes; p++) {
+    cur = cur.map((q, i) => {
+      if (corner[i]) return q;
+      const a = cur[(i - 1 + n) % n], b = cur[(i + 1) % n];
+      return [(a[0] + 2 * q[0] + b[0]) / 4, (a[1] + 2 * q[1] + b[1]) / 4];
+    });
+  }
+  return cur;
+}
+
+const polyArea = (r) => {
+  let a = 0;
+  for (let i = 0; i < r.length; i++) { const [x0, y0] = r[i], [x1, y1] = r[(i + 1) % r.length]; a += x0 * y1 - x1 * y0; }
+  return a / 2;
+};
+
+/** Trace every patch of colour in the region. Returns shapes in 0…1 coordinates, largest first. */
+export function traceRegions(q, region, smooth = 0.5) {
+  const { w, labels } = q;
+  const x0 = Math.max(0, Math.round(region.x)), y0 = Math.max(0, Math.round(region.y));
+  const W = Math.min(q.w, Math.round(region.x + region.w)) - x0, H = Math.min(q.h, Math.round(region.y + region.h)) - y0;
+  const lab = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) lab[y * W + x] = labels[(y0 + y) * w + x0 + x];
+  // connected patches (4-connected flood fill)
+  const comp = new Int32Array(W * H).fill(-1);
+  const comps = [];
+  const stack = [];
+  for (let i = 0; i < W * H; i++) {
+    if (comp[i] >= 0) continue;
+    const id = comps.length, c = lab[i];
+    let count = 0;
+    comp[i] = id; stack.push(i);
+    while (stack.length) {
+      const j = stack.pop(); count++;
+      const x = j % W, y = (j / W) | 0;
+      if (x > 0 && comp[j - 1] < 0 && lab[j - 1] === c) { comp[j - 1] = id; stack.push(j - 1); }
+      if (x < W - 1 && comp[j + 1] < 0 && lab[j + 1] === c) { comp[j + 1] = id; stack.push(j + 1); }
+      if (y > 0 && comp[j - W] < 0 && lab[j - W] === c) { comp[j - W] = id; stack.push(j - W); }
+      if (y < H - 1 && comp[j + W] < 0 && lab[j + W] === c) { comp[j + W] = id; stack.push(j + W); }
+    }
+    comps.push({ id, c, count, start: i });
+  }
+  const minPix = Math.max(6, W * H * 0.0004);
+  const counts = new Array(q.colors.length).fill(0);
+  for (const cp of comps) counts[cp.c] += cp.count;
+  const ground = counts.indexOf(Math.max(...counts));
+  const mask = new Uint8Array(W * H);
+  const out = [];
+  for (const cp of comps) {
+    if (cp.count < minPix) continue;
+    mask.fill(0);
+    for (let i = 0; i < W * H; i++) if (comp[i] === cp.id) mask[i] = 1;
+    const raw = traceOuter(mask, W, H, cp.start);
+    if (raw.length < 3) continue;
+    let ring = dpSimplify(smoothOutline(raw, smooth), 0.35);
+    if (ring.length < 3) continue;
+    // push the outline out half a pixel so neighbouring shapes meet without a hairline gap
+    const sgn = polyArea(ring) > 0 ? 1 : -1;
+    ring = ring.map(([x, y], i) => {
+      const [ax, ay] = ring[(i - 1 + ring.length) % ring.length], [bx, by] = ring[(i + 1) % ring.length];
+      const dx = bx - ax, dy = by - ay, l = Math.hypot(dx, dy) || 1;
+      return [x + 0.5 + (dy / l) * 0.6 * sgn, y + 0.5 + (-dx / l) * 0.6 * sgn];
+    });
+    const area = Math.abs(polyArea(ring));
+    if (area < minPix * 0.5) continue;
+    out.push({ c: cp.c, area, pts: ring.map(([x, y]) => [Math.round((x / W) * 10000) / 10000, Math.round((y / H) * 10000) / 10000]) });
+  }
+  out.sort((a, b) => b.area - a.area);
+  return {
+    aspect: W / H,
+    ground,
+    regions: [{ c: ground, pts: [[0, 0], [1, 0], [1, 1], [0, 1]] }, ...out.map(({ c, pts }) => ({ c, pts }))],
+  };
+}
+
+/** Traced shapes as SVG. fills: colour per region c (index) or per role. */
+export function traceSvg(regions, fill, aspect = 1, size = '100%') {
+  const W = 100 * Math.min(1, aspect), H = 100 * Math.min(1, 1 / aspect);
+  const body = regions
+    .map((r) => { const f = fill(r); return `<path d="M${r.pts.map(([x, y]) => `${(x * W).toFixed(2)} ${(y * H).toFixed(2)}`).join('L')}Z" fill="${f}" stroke="${f}" stroke-width="0.12" stroke-linejoin="round"/>`; })
+    .join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid meet">${body}</svg>`;
+}
+
+/**
+ * Vary traced shapes. v 0…1: may mirror the whole thing, turn shapes that fit a square
+ * footprint a quarter or half round in place, and recolour shapes by the colours' area shares.
+ */
+export function varyTrace(regions, v, rng) {
+  if (!v) return regions;
+  const bbox = (pts) => {
+    let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+    for (const [x, y] of pts) { if (x < a) a = x; if (y < b) b = y; if (x > c) c = x; if (y > d) d = y; }
+    return [a, b, c, d];
+  };
+  const share = {};
+  regions.forEach((r, i) => { if (i) { const [a, b, c, d] = bbox(r.pts); share[r.role ?? r.c] = (share[r.role ?? r.c] || 0) + (c - a) * (d - b); } });
+  const groundKey = String(regions[0].role ?? regions[0].c);
+  // never recolour into the background colour (the shape would vanish)
+  const keys = Object.keys(share).filter((k) => k !== groundKey);
+  const pick = (cur) => {
+    const opts = keys.filter((k) => k !== String(cur));
+    if (!opts.length) return cur;
+    const tot = opts.reduce((s2, k) => s2 + share[k], 0);
+    let r = rng() * tot;
+    for (const k of opts) { r -= share[k]; if (r <= 0) return k; }
+    return opts[opts.length - 1];
+  };
+  const fx = rng() < v * 0.5, fy = rng() < v * 0.3;
+  return regions.map((r, i) => {
+    let pts = r.pts.map(([x, y]) => [fx ? 1 - x : x, fy ? 1 - y : y]);
+    if (!i) return { ...r, pts };
+    const [a, b, c, d] = bbox(pts);
+    const wq = c - a, hq = d - b;
+    if (wq > 0 && hq > 0 && wq / hq > 0.8 && wq / hq < 1.25 && rng() < v * 0.5) {
+      const turns = 1 + Math.floor(rng() * 3);
+      const cx = (a + c) / 2, cy = (b + d) / 2;
+      for (let t = 0; t < turns; t++) pts = pts.map(([x, y]) => [cx - (y - cy) * (wq / hq), cy + (x - cx) * (hq / wq)]);
+    }
+    const key = r.role != null ? 'role' : 'c';
+    // background-coloured shapes are negative space: they keep their colour
+    const next = String(r[key]) !== groundKey && rng() < v * 0.4 ? pick(r[key]) : r[key];
+    return { ...r, pts, [key]: key === 'c' ? Number(next) : next };
+  });
 }

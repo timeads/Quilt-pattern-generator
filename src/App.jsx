@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { round, closeRing, sampleArc, transformUnitPoint, mkPoly, UNITS } from './quilt/units.js';
 import BlockImport from './quilt/BlockImport.jsx';
-import { blockSvg, treeRects, treeSvg, varyTree } from './quilt/analyze.js';
+import { blockSvg, treeRects, treeSvg, varyTree, traceSvg, varyTrace } from './quilt/analyze.js';
 
 // ============================================================================
 // 1. DETERMINISTIC RNG (FNV-1a + mulberry32 — zero Math.random anywhere)
@@ -719,6 +719,11 @@ function buildBlock(rng, blockId, gridSize, symmetry) {
 function rotateBlockSpec(block, steps) {
   let cur = block;
   const k = ((steps % 4) + 4) % 4;
+  if (block.trace && k) {
+    // traced block: turn the outlines a quarter round k times about the block centre
+    const turn = ([x, y]) => [1 - y, x];
+    return { ...block, trace: block.trace.map((r) => ({ ...r, pts: r.pts.map((p) => { let q = p; for (let i = 0; i < k; i++) q = turn(q); return q; }) })) };
+  }
   for (let s = 0; s < k; s++) {
     const n = cur.grid;
     const next = new Array(n * n);
@@ -734,6 +739,14 @@ function rotateBlockSpec(block, steps) {
 }
 
 function instantiateBlock(block, x, y, w, h, prefix) {
+  if (block.trace) {
+    // traced from a reference: its own outlines (curves kept), largest first, smaller on top
+    return block.trace.map((r, i) => ({
+      id: `${prefix}_t${i}`,
+      role: r.role,
+      rings: [closeRing(r.pts.map(([u, v]) => [x + u * w, y + v * h]))],
+    }));
+  }
   const n = block.grid;
   const cw = w / n;
   const ch = h / n;
@@ -1196,6 +1209,20 @@ function buildReferenceShapes(spec, W, H) {
   const v = (spec.chaos.refVariation ?? 0) / 100;
   let n = 0;
   const rnd = createRng(`${spec.seed}:ref`);
+  if (ref.trace) {
+    // keep the reference's proportions (circles stay round): fill the rug, centred, trimming the overflow
+    const a = ref.aspect || 1;
+    const [RW, RH] = W / H > a ? [W, W / a] : [H * a, H];
+    const ox = (W - RW) / 2, oy = (H - RH) / 2;
+    const frame = closeRing([[0, 0], [W, 0], [W, H], [0, H]]);
+    return varyTrace(ref.trace, v, () => rnd.next())
+      .map((r) => ({
+        id: `ref_${n++}`,
+        role: r.role || 'dark',
+        rings: [clipRingToConvexPolygon(closeRing(r.pts.map(([x, y]) => [ox + x * RW, oy + y * RH])), frame)],
+      }))
+      .filter((sh) => sh.rings[0].length >= 4);
+  }
   const tree = varyTree(ref.tree, v, () => rnd.next());
   return treeRects(tree, 0, 0, W, H).map((r) => ({
     id: `ref_${n++}`,
@@ -1245,7 +1272,7 @@ function applyChaos(baseShapes, spec) {
   } else if (chaos.mode === 'chaotic') {
     if (chaos.chaoticSub === 'crazy') shapes = field(buildVoronoiCrazyQuilt(rng, fw, fh, roles, pieces, chaos.evenness ?? 0));
     else if (chaos.chaoticSub === 'sampler') shapes = field(buildSamplerShapes(rng, fw, fh, roles, Math.max(2, Math.round(pieces / 2))));
-    else if (chaos.chaoticSub === 'reference' && chaos.reference?.tree) shapes = field(buildReferenceShapes(spec, fw, fh));
+    else if (chaos.chaoticSub === 'reference' && (chaos.reference?.tree || chaos.reference?.trace)) shapes = field(buildReferenceShapes(spec, fw, fh));
     else shapes = field(buildFractureShapes(rng, fw, fh, roles, pieces));
   }
 
@@ -1316,6 +1343,8 @@ function buildRecipe(spec, shapes) {
   const borderText = bIn > 0 ? ` The border is ${bIn} inches wide, ${borderPhrase}.` : '';
   const layoutText = replaced
     ? ` Composed without a regular block grid (${freeform}).${borderText}`
+    : spec.block.trace
+    ? ` The block is cut to shapes traced from a reference, curves and all. Set ${settingPhrase}.${borderText}`
     : ` The block is ${spec.block.grid * spec.block.grid} squares (${spec.block.grid} by ${spec.block.grid}), ${symPhrase}. Set ${settingPhrase}.${borderText}`;
 
   const periodText = `No. ${spec.catalogNo} — "${spec.name}." Tufted of ${roles.length} colors (${roles.join(', ')}). It is well to keep the ${roles[roles.length - 1] || 'light'} the same throughout.${layoutText}${replaced ? '' : modeNote} Any odds and ends may be used for the light if care is taken to keep them near the same shade. Rug ${spec.rug.widthIn} × ${spec.rug.heightIn} inches (${spec.rug.shape}).`;
@@ -1711,7 +1740,7 @@ export default function PatternRecipesStudio() {
         evenness,
         ...(useSub === 'reference' && useMode === 'chaotic' ? (() => {
           const ref = myLayouts.find((r) => r.id === (opts.refId ?? refId)) || myLayouts[0];
-          return ref ? { reference: { id: ref.id, name: ref.spec.name, tree: ref.spec.tree, roles: ref.spec.roles }, refVariation: opts.refVariation ?? refVariation } : {};
+          return ref ? { reference: { id: ref.id, name: ref.spec.name, tree: ref.spec.tree, roles: ref.spec.roles, trace: ref.spec.trace, aspect: ref.spec.aspect }, refVariation: opts.refVariation ?? refVariation } : {};
         })() : {}),
       },
       constraints: { minFeatureIn: MIN_FEATURE_IN, maxColors: 6 },
@@ -2310,7 +2339,7 @@ export default function PatternRecipesStudio() {
               {myBlocks.length > 0 && (
                 <optgroup label="My blocks">
                   {myBlocks.map((b) => (
-                    <option key={b.id} value={`mine:${b.id}`}>{b.spec.name} ({b.spec.block.grid}×{b.spec.block.grid})</option>
+                    <option key={b.id} value={`mine:${b.id}`}>{b.spec.name} ({b.spec.block.trace ? 'traced' : `${b.spec.block.grid}×${b.spec.block.grid}`})</option>
                   ))}
                 </optgroup>
               )}
@@ -3017,7 +3046,7 @@ export default function PatternRecipesStudio() {
             const { name, palette } = ref;
             const id = `${ref.kind === 'layout' ? 'ref' : 'blk'}_${uid()}`;
             if (ref.kind === 'layout') {
-              blocksLib.add([{ id, kind: 'layout', name, note: '', image: ref.image, tree: ref.tree, roles: ref.roles, pieces: ref.pieces, aspect: ref.aspect, colors: palette || null }]);
+              blocksLib.add([{ id, kind: 'layout', name, note: '', image: ref.image, tree: ref.tree || null, trace: ref.trace || null, roles: ref.roles, pieces: ref.pieces, aspect: ref.aspect, colors: palette || null }]);
               setMode('chaotic');
               setChaoticSub('reference');
               setRefId(id);
@@ -3086,7 +3115,9 @@ function ReferenceCard({ rec, roles, onChange, onUse, onDelete }) {
   useEffect(() => setNote(sp.note || ''), [sp.note]);
   const isLayout = sp.kind === 'layout';
   const fills = (sp.roles || []).map((r) => roles[r] || '#999');
-  const pic = isLayout ? treeSvg(sp.tree, fills, sp.aspect || 0.75) : blockSvg(sp.block, roles);
+  const pic = isLayout
+    ? sp.trace ? traceSvg(sp.trace, (r) => roles[r.role] || '#999', sp.aspect || 0.75) : treeSvg(sp.tree, fills, sp.aspect || 0.75)
+    : blockSvg(sp.block, roles);
   return (
     <article className="card p-3 space-y-2 text-xs">
       <div className="grid grid-cols-2 gap-2">
@@ -3105,7 +3136,7 @@ function ReferenceCard({ rec, roles, onChange, onUse, onDelete }) {
         aria-label={`Name of ${sp.name}`}
       />
       <div className="px-1.5 text-stone-500">
-        {isLayout ? `Whole quilt · ${sp.pieces} pieces` : `Block · ${sp.block.grid} × ${sp.block.grid} grid`} · added {new Date(sp.createdAt || rec.updatedAt || Date.now()).toLocaleDateString()}
+        {isLayout ? `Whole quilt · ${sp.pieces} pieces${sp.trace ? ' · traced' : ''}` : sp.block.trace ? 'Block · traced shapes' : `Block · ${sp.block.grid} × ${sp.block.grid} grid`} · added {new Date(sp.createdAt || rec.updatedAt || Date.now()).toLocaleDateString()}
       </div>
       <textarea
         value={note}

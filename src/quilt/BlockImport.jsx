@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ImagePlus, LayoutTemplate, Minus, Plus, Repeat, Scan, Sparkles, X } from 'lucide-react';
 import { UNITS, transformUnitPoint } from './units.js';
-import { loadImage, quantize, autoRegion, snapRegion, makeMasks, fitBlock, bestGrid, paletteFrom, blockSvg, roleMap, decompose, treeSvg, neighbourPattern } from './analyze.js';
+import { loadImage, quantize, autoRegion, snapRegion, makeMasks, fitBlock, bestGrid, paletteFrom, blockSvg, roleMap, decompose, treeSvg, neighbourPattern, traceRegions, traceSvg } from './analyze.js';
 
 const MASKS = makeMasks(UNITS, transformUnitPoint);
 const btn = 'px-3 py-2 rounded-xl border-2 font-semibold text-xs flex items-center justify-center gap-1.5';
@@ -28,6 +28,9 @@ export default function BlockImport({ onAdd, onClose, initialKind = null }) {
   const [nb, setNb] = useState(null); // how neighbouring blocks relate (turned, recoloured)
   const [useTurn, setUseTurn] = useState(true);
   const [useVary, setUseVary] = useState(true);
+  const [pieces, setPieces] = useState('trace'); // block: 'trace' (keeps curves) | 'grid' (pieced units)
+  const [readAs, setReadAs] = useState('trace'); // whole quilt: 'trace' | 'cuts' (straight cuts)
+  const [smooth, setSmooth] = useState(50);
   const fileRef = useRef(null);
   const svgRef = useRef(null);
   const drag = useRef(null);
@@ -44,6 +47,8 @@ export default function BlockImport({ onAdd, onClose, initialKind = null }) {
     setAutoN(best.n);
     setN(best.n);
     setNb(neighbourPattern(qq, reg));
+    // a clean pieced grid stays as pieced units; anything with curves or odd angles is traced
+    setPieces(best.fit >= 0.96 ? 'grid' : 'trace');
     return best;
   };
   const wholeQuilt = (qq) => {
@@ -88,7 +93,18 @@ export default function BlockImport({ onAdd, onClose, initialKind = null }) {
   };
 
   const result = useMemo(() => (kind === 'block' && q && region && n ? fitBlock(q, region, n, MASKS) : null), [kind, q, region, n]);
-  const layout = useMemo(() => (kind === 'layout' && q && region ? decompose(q, region, detail / 100) : null), [kind, q, region, detail]);
+  const layout = useMemo(() => (kind === 'layout' && readAs === 'cuts' && q && region ? decompose(q, region, detail / 100) : null), [kind, readAs, q, region, detail]);
+  const roleOf = useMemo(() => (q ? roleMap(q.colors) : []), [q]);
+  // traced outlines, in roles, for a whole quilt or for the boxed block
+  const traced = useMemo(() => {
+    if (!q || !region || (kind === 'layout' ? readAs !== 'trace' : pieces !== 'trace')) return null;
+    const t = traceRegions(q, region, smooth / 100);
+    return { ...t, regions: t.regions.map((r) => ({ role: roleOf[r.c], pts: r.pts })) };
+  }, [q, region, kind, readAs, pieces, smooth, roleOf]);
+  const tracedBlock = useMemo(() => (traced && kind === 'block'
+    ? { grid: 1, symmetry: 'none', trace: traced.regions, cells: [{ unit: 'square', rotation: 0, flipX: false, roles: [traced.regions[0].role] }] }
+    : null), [traced, kind]);
+  const shownBlock = kind === 'block' ? (pieces === 'trace' ? tracedBlock : result?.block) : null;
   const palette = useMemo(() => (q ? paletteFrom(q) : null), [q]);
   const foundRoles = useMemo(() => (q ? new Set(roleMap(q.colors)) : new Set()), [q]);
 
@@ -143,15 +159,20 @@ export default function BlockImport({ onAdd, onClose, initialKind = null }) {
   const add = () => {
     const base = { name: name.trim() || (kind === 'layout' ? 'Reference quilt' : 'Imported block'), palette: addPal ? palette : null, image: img.thumb };
     if (kind === 'layout') {
+      if (readAs === 'trace') {
+        if (!traced) return;
+        onAdd({ ...base, kind: 'layout', trace: traced.regions, roles: roleOf, pieces: traced.regions.length, aspect: traced.aspect });
+        return;
+      }
       if (!layout) return;
-      onAdd({ ...base, kind: 'layout', tree: layout.tree, roles: roleMap(q.colors), pieces: layout.pieces, aspect: layout.aspect });
+      onAdd({ ...base, kind: 'layout', tree: layout.tree, roles: roleOf, pieces: layout.pieces, aspect: layout.aspect });
       return;
     }
-    if (!result) return;
+    if (!shownBlock) return;
     onAdd({
       ...base,
       kind: 'block',
-      block: result.block,
+      block: shownBlock,
       setting: nb && useTurn && nb.setting !== 'straight' ? nb.setting : null,
       colourVary: !!(nb && useVary && nb.colourVary),
     });
@@ -268,31 +289,55 @@ export default function BlockImport({ onAdd, onClose, initialKind = null }) {
             </div>
 
             <div className="space-y-3">
-              {kind === 'layout' && layout && (
+              {kind === 'layout' && (
                 <div className="space-y-2">
-                  <figure className="space-y-1">
-                    <div className="h-64 rounded-xl bg-stone-100 p-2 flex items-center justify-center [&>svg]:max-h-full" dangerouslySetInnerHTML={{ __html: treeSvg(layout.tree, fills, layout.aspect) }} />
-                    <figcaption className="text-xs text-stone-500 text-center">Read as {layout.pieces} pieces</figcaption>
-                  </figure>
-                  <div className="space-y-0.5">
-                    <div className="flex justify-between text-xs"><span className="eyebrow text-[11px] text-stone-500">Detail</span><span className="text-stone-500">{detail < 34 ? 'bold shapes' : detail < 67 ? 'medium' : 'fine detail'}</span></div>
-                    <input type="range" min={0} max={100} value={detail} onChange={(e) => setDetail(Number(e.target.value))} className="w-full" aria-label="Detail" />
-                    <p className="text-[11px] text-stone-500 leading-snug">The quilt is read as straight cuts, the way it was pieced. In the maker, choose From a reference to rebuild it, or turn up Variation for new quilts in its style.</p>
+                  <div className="flex rounded-xl bg-stone-100 p-1" role="radiogroup" aria-label="Read the quilt as">
+                    {[['trace', 'Traced shapes'], ['cuts', 'Straight cuts']].map(([k, label]) => (
+                      <button key={k} type="button" role="radio" aria-checked={readAs === k} onClick={() => setReadAs(k)} className={`flex-1 px-2 py-1.5 rounded-lg text-xs font-semibold ${readAs === k ? 'bg-stone-900 text-white' : 'text-stone-700'}`}>{label}</button>
+                    ))}
                   </div>
+                  <figure className="space-y-1">
+                    <div
+                      className="h-64 rounded-xl bg-stone-100 p-2 flex items-center justify-center [&>svg]:max-h-full"
+                      dangerouslySetInnerHTML={{ __html: readAs === 'trace' ? (traced ? traceSvg(traced.regions, (r) => palette[r.role], traced.aspect) : '') : layout ? treeSvg(layout.tree, fills, layout.aspect) : '' }}
+                    />
+                    <figcaption className="text-xs text-stone-500 text-center">
+                      {readAs === 'trace' ? `Traced as ${traced ? traced.regions.length : 0} shapes, curves kept` : `Read as ${layout ? layout.pieces : 0} pieces`}
+                    </figcaption>
+                  </figure>
+                  {readAs === 'trace' ? (
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-xs"><span className="eyebrow text-[11px] text-stone-500">Smoothing</span><span className="text-stone-500">{smooth < 34 ? 'close to the photo' : smooth < 67 ? 'balanced' : 'very smooth'}</span></div>
+                      <input type="range" min={0} max={100} value={smooth} onChange={(e) => setSmooth(Number(e.target.value))} className="w-full" aria-label="Smoothing" />
+                      <p className="text-[11px] text-stone-500 leading-snug">Each shape keeps its own outline, curves and angles included. Variation turns shapes in place, mirrors and recolours.</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-xs"><span className="eyebrow text-[11px] text-stone-500">Detail</span><span className="text-stone-500">{detail < 34 ? 'bold shapes' : detail < 67 ? 'medium' : 'fine detail'}</span></div>
+                      <input type="range" min={0} max={100} value={detail} onChange={(e) => setDetail(Number(e.target.value))} className="w-full" aria-label="Detail" />
+                      <p className="text-[11px] text-stone-500 leading-snug">Straight cuts, the way strip and bar quilts are pieced. Best for improv bars and housetops; Variation moves cuts and trades sections.</p>
+                    </div>
+                  )}
                 </div>
               )}
               {kind === 'block' && <>
+              <div className="flex rounded-xl bg-stone-100 p-1" role="radiogroup" aria-label="Pieces">
+                {[['trace', 'Traced (keeps curves)'], ['grid', 'Pieced grid']].map(([k, label]) => (
+                  <button key={k} type="button" role="radio" aria-checked={pieces === k} onClick={() => setPieces(k)} className={`flex-1 px-2 py-1.5 rounded-lg text-xs font-semibold ${pieces === k ? 'bg-stone-900 text-white' : 'text-stone-700'}`}>{label}</button>
+                ))}
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <figure className="space-y-1">
-                  <div className="aspect-square rounded-xl bg-stone-100 p-1.5" dangerouslySetInnerHTML={{ __html: result ? blockSvg(result.block, palette) : '' }} />
+                  <div className="aspect-square rounded-xl bg-stone-100 p-1.5" dangerouslySetInnerHTML={{ __html: shownBlock ? blockSvg(shownBlock, palette) : '' }} />
                   <figcaption className="text-xs text-stone-500 text-center">Block</figcaption>
                 </figure>
                 <figure className="space-y-1">
-                  <div className="aspect-square rounded-xl bg-stone-100 p-1.5" dangerouslySetInnerHTML={{ __html: result ? blockSvg(result.block, palette, { tile: 2 }) : '' }} />
+                  <div className="aspect-square rounded-xl bg-stone-100 p-1.5" dangerouslySetInnerHTML={{ __html: shownBlock ? blockSvg(shownBlock, palette, { tile: 2 }) : '' }} />
                   <figcaption className="text-xs text-stone-500 text-center">Repeated</figcaption>
                 </figure>
               </div>
 
+              {pieces === 'grid' ? (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="eyebrow text-[11px] text-stone-500">Grid</span>
@@ -310,6 +355,13 @@ export default function BlockImport({ onAdd, onClose, initialKind = null }) {
                   </p>
                 )}
               </div>
+              ) : (
+                <div className="space-y-0.5">
+                  <div className="flex justify-between text-xs"><span className="eyebrow text-[11px] text-stone-500">Smoothing</span><span className="text-stone-500">{tracedBlock ? `${tracedBlock.trace.length} shapes` : ''}</span></div>
+                  <input type="range" min={0} max={100} value={smooth} onChange={(e) => setSmooth(Number(e.target.value))} className="w-full" aria-label="Smoothing" />
+                  <p className="text-[11px] text-stone-500 leading-snug">Traced keeps curves and angled cuts exactly. Pieced grid rebuilds the block from standard units (squares, half-square triangles and so on).</p>
+                </div>
+              )}
               {nb && (nb.setting !== 'straight' || nb.colourVary) && (
                 <div className="space-y-1.5">
                   <span className="eyebrow text-[11px] text-stone-500">How the blocks sit</span>
@@ -344,7 +396,7 @@ export default function BlockImport({ onAdd, onClose, initialKind = null }) {
                 <input value={name} onChange={(e) => setName(e.target.value)} className="w-full border-2 border-stone-200 rounded-xl px-3 py-2" maxLength={40} aria-label="Name" />
               </label>
 
-              <button type="button" onClick={add} disabled={kind === 'layout' ? !layout : !result} className="btn-cta w-full py-3 text-base flex items-center justify-center gap-2">
+              <button type="button" onClick={add} disabled={kind === 'layout' ? !(readAs === 'trace' ? traced : layout) : !shownBlock} className="btn-cta w-full py-3 text-base flex items-center justify-center gap-2">
                 {kind === 'layout' ? <><LayoutTemplate className="w-4 h-4" /> Add to my references</> : <><Repeat className="w-4 h-4" /> Add to my blocks</>}
               </button>
             </div>
