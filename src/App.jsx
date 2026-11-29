@@ -2176,6 +2176,7 @@ export default function PatternRecipesStudio() {
           onTrashCut={(id) => cutsLib.remove([id])}
           onRestoreCut={cutsLib.restore}
           onMoreLike={(spec) => { setCutsIntent({ view: 'generate', template: spec }); setGenerator('cuts'); }}
+          onEditCut={(rec) => { setCutsIntent({ view: 'edit', edit: rec }); setGenerator('cuts'); }}
           onGoQuilt={() => setGenerator('quilt')}
           onGoCuts={() => setGenerator('cuts')}
           onGoIso={() => setGenerator('iso')}
@@ -2195,7 +2196,9 @@ export default function PatternRecipesStudio() {
           palettes={allPalettes}
           intent={cutsIntent}
           onIntentDone={clearCutsIntent}
-          onKept={(n) => setNotice({ text: n > 1 ? `${n} designs kept in the Gallery` : 'Kept in the Gallery' })}
+          onKept={(n, updated, kind) => setNotice(kind === 'cut'
+            ? { text: updated ? 'Cut updated in your collection' : 'Saved to your cuts', noOpen: true }
+            : { text: updated ? 'Updated in the Gallery' : n > 1 ? `${n} designs kept in the Gallery` : 'Kept in the Gallery' })}
         />
       ) : (
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -2891,10 +2894,12 @@ export default function PatternRecipesStudio() {
       )}
       {notice && (
         <div role="status" className="fixed z-50 left-1/2 -translate-x-1/2 bottom-[calc(1.5rem+env(safe-area-inset-bottom))] bg-stone-900 text-white text-sm rounded-lg shadow-lg pl-4 pr-1 py-1 flex items-center gap-3">
-          <span>{notice.text}</span>
-          <button type="button" onClick={() => { setGenerator('gallery'); setNotice(null); }} className="px-3 py-1.5 rounded font-semibold text-amber-300 hover:bg-white/10">
-            Open
-          </button>
+          <span className={notice.noOpen ? 'pr-3 py-1.5' : ''}>{notice.text}</span>
+          {!notice.noOpen && (
+            <button type="button" onClick={() => { setGenerator('gallery'); setNotice(null); }} className="px-3 py-1.5 rounded font-semibold text-amber-300 hover:bg-white/10">
+              Open
+            </button>
+          )}
         </div>
       )}
       {!storageOk && (

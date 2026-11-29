@@ -1,6 +1,6 @@
 // One gallery for both generators: quilt patterns and kept paper-cut designs.
 import React, { useEffect, useMemo, useState } from 'react';
-import { Box, Download, Grid, Repeat, Scissors, Star, Trash2, X } from 'lucide-react';
+import { Box, Download, Grid, Pencil, Repeat, Scissors, Star, Trash2, X } from 'lucide-react';
 import { isoSvg } from './iso/render.js';
 import { designSvg } from './cuts/compose.js';
 import { downloadText } from './download.js';
@@ -9,7 +9,7 @@ const seg = (on) => `px-3 py-1.5 text-xs ${on ? 'bg-stone-900 text-white' : 'bg-
 
 export default function Gallery({
   quilts, cutDesigns, isoDesigns = [], onOpenQuilt, onFavQuilt, onTrashQuilt, onFavCut, onTrashCut, onRestoreCut,
-  onOpenIso, onFavIso, onTrashIso, onRestoreIso, onMoreLike, onGoQuilt, onGoCuts, onGoIso,
+  onOpenIso, onFavIso, onTrashIso, onRestoreIso, onMoreLike, onEditCut, onGoQuilt, onGoCuts, onGoIso,
 }) {
   const [kind, setKind] = useState('all');
   const [favOnly, setFavOnly] = useState(false);
@@ -164,6 +164,11 @@ export default function Gallery({
               <button type="button" onClick={() => { onMoreLike(open.spec); setOpen(null); }} className="px-3 py-2 rounded bg-stone-900 text-white flex items-center gap-1.5">
                 <Repeat className="w-3.5 h-3.5" /> More like this
               </button>
+              {onEditCut && (
+                <button type="button" onClick={() => { onEditCut(open); setOpen(null); }} className="px-3 py-2 rounded border border-stone-300 bg-white flex items-center gap-1.5">
+                  <Pencil className="w-3.5 h-3.5" /> Edit
+                </button>
+              )}
               <label className="flex items-center gap-1.5 text-stone-600">
                 <input type="number" min={6} max={240} value={inches} onChange={(e) => setInches(Math.max(6, Math.min(240, Number(e.target.value) || 36)))} className="w-16 border border-stone-300 rounded px-2 py-1.5 text-right" aria-label="Longest side in inches" />
                 in

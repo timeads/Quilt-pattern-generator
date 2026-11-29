@@ -1,6 +1,8 @@
 // Paper Cuts generator: import photos of cuts → collection → new shapes → designs.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Brain, Camera, Check, Download, Heart, ImagePlus, Images, Plus, Repeat, Scissors, Shapes, Sparkles, Trash2, WandSparkles } from 'lucide-react';
+import { ArrowLeft, Brain, Camera, Check, Download, Heart, ImagePlus, Images, PenTool, Pencil, Plus, Repeat, Scissors, Shapes, Sparkles, Trash2, WandSparkles } from 'lucide-react';
+import VectorEditor from './VectorEditor.jsx';
+import { cutToDoc, layersToCutPts } from './docs.js';
 import { loadPhoto, detectPieces, pickPiece, backgroundInfo } from './detect.js';
 import { normalize } from './geometry.js';
 import { newShapes, composeDesigns, designSvg, cutSvg } from './compose.js';
@@ -24,11 +26,37 @@ export default function CutsApp({ lib, palettes, intent, onIntentDone, onKept })
   const [undo, setUndo] = useState(null);
   const [designs, setDesigns] = useState([]); // latest generated, not kept yet
   const [template, setTemplate] = useState(null); // "More like this" source design
+  // Vector editor draft: { mode: 'design' | 'cut', doc, sourceId, title }, kept across reloads
+  const [edit, setEdit] = useState(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem('prs.cuts.edit') || 'null');
+      return v && v.doc && Array.isArray(v.doc.layers) ? v : null;
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('prs.cuts.edit', JSON.stringify(edit)); } catch { /* ignore */ }
+  }, [edit]);
+  const savedIds = useMemo(() => new Set(saved.map((x) => x.id)), [saved]);
+  const docOf = (d) => ({ W: d.W, H: d.H, background: d.background || { shape: 'none', color: null }, layers: d.layers.map((l) => ({ ...l })) });
+  const editDesign = (d, id = null) => {
+    setEdit({ mode: 'design', doc: docOf(d), sourceId: id ?? (savedIds.has(d.id) ? d.id : null), title: 'Paper-cut design' });
+    setView('edit');
+  };
+  const editCut = (rec) => {
+    setEdit({ mode: 'cut', doc: cutToDoc(rec.spec), sourceId: rec.id, title: rec.spec.name || 'Cut' });
+    setView('edit');
+  };
 
-  // "More like this" requested from the Gallery
+  // "More like this" or "Edit" requested from the Gallery
   useEffect(() => {
     if (!intent) return;
     if (intent.template) setTemplate(intent.template);
+    if (intent.edit) {
+      const r = intent.edit;
+      setEdit({ mode: 'design', doc: { W: r.spec.W, H: r.spec.H, background: r.spec.background || { shape: 'none', color: null }, layers: r.spec.layers.map((l) => ({ ...l })) }, sourceId: r.id, title: 'Paper-cut design' });
+    }
     setView(intent.view || 'generate');
     onIntentDone?.();
   }, [intent, onIntentDone]);
@@ -49,17 +77,18 @@ export default function CutsApp({ lib, palettes, intent, onIntentDone, onKept })
     { id: 'collection', label: `Cuts ${cuts.length}`, icon: Scissors },
     { id: 'references', label: `My work ${references.length}`, icon: Images },
     { id: 'generate', label: 'Generate', icon: Sparkles },
+    { id: 'edit', label: 'Edit', icon: PenTool },
   ];
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="shrink-0 border-b border-stone-300 bg-[#FAF8F4] px-3 md:px-5 py-2 grid grid-cols-4 gap-1.5 md:flex md:items-center md:gap-2">
+      <div className="shrink-0 border-b border-stone-300 bg-[#FAF8F4] px-3 md:px-5 py-2 grid grid-cols-5 gap-1 md:flex md:items-center md:gap-2">
         {tabs.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             type="button"
             onClick={() => setView(id)}
-            className={`min-w-0 px-1.5 md:px-3 py-1.5 rounded border text-xs flex items-center justify-center gap-1.5 whitespace-nowrap ${
+            className={`min-w-0 px-1 md:px-3 py-1.5 rounded border text-[11px] md:text-xs flex items-center justify-center gap-1.5 whitespace-nowrap ${
               view === id ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-700 border-stone-300'
             }`}
           >
@@ -69,6 +98,65 @@ export default function CutsApp({ lib, palettes, intent, onIntentDone, onKept })
         ))}
       </div>
 
+      {view === 'edit' ? (
+        edit ? (
+          <VectorEditor
+            doc={edit.doc}
+            setDoc={(next) => setEdit((e) => ({ ...e, doc: typeof next === 'function' ? next(e.doc) : next }))}
+            mode={edit.mode}
+            title={edit.title}
+            palettes={palettes}
+            cuts={cuts}
+            keepLabel={edit.mode === 'cut' ? (edit.sourceId && cuts.some((c) => c.id === edit.sourceId) ? 'Update this cut' : 'Save to my cuts') : edit.sourceId && savedIds.has(edit.sourceId) ? 'Update in Gallery' : 'Keep in Gallery'}
+            onKeep={() => {
+              const doc = edit.doc;
+              if (edit.mode === 'cut') {
+                const rec = cuts.find((c) => c.id === edit.sourceId);
+                const pts = layersToCutPts(doc.layers);
+                if (rec) {
+                  lib.update(rec.id, { spec: { ...rec.spec, pts, color: doc.layers[0].color } });
+                  onKept?.(1, true, 'cut');
+                } else {
+                  const id = `cut_${uid()}`;
+                  lib.add([{ id, type: 'cut', name: edit.title || 'Edited cut', color: doc.layers[0].color, pts, source: 'generated' }]);
+                  setEdit((e) => ({ ...e, sourceId: id }));
+                  onKept?.(1, false, 'cut');
+                }
+                return;
+              }
+              const spec = { W: doc.W, H: doc.H, background: doc.background, layers: doc.layers, edited: true };
+              if (edit.sourceId && savedIds.has(edit.sourceId)) {
+                const rec = saved.find((x) => x.id === edit.sourceId);
+                lib.update(edit.sourceId, { spec: { ...rec.spec, ...spec } });
+                onKept?.(1, true);
+              } else {
+                const id = `design_${uid()}`;
+                lib.add([{ id, type: 'design', layout: 'edited', ...spec }]);
+                setEdit((e) => ({ ...e, sourceId: id }));
+                onKept?.(1);
+              }
+            }}
+            cutLabel={(n) => (n ? `Save ${n === 1 ? 'selected piece' : `${n} selected pieces merged`} as a new cut` : 'Save all pieces merged as a new cut')}
+            onSaveCut={(idxs) => {
+              const picked = idxs.map((i) => edit.doc.layers[i]).filter(Boolean);
+              if (!picked.length) return;
+              lib.add([{ id: `cut_${uid()}`, type: 'cut', name: `Edited cut ${cuts.length + 1}`, color: picked[0].color, pts: layersToCutPts(picked), source: 'generated' }]);
+              onKept?.(1, false, 'cut');
+            }}
+          />
+        ) : (
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 md:p-5">
+            <div className="max-w-xl mx-auto text-center py-16 space-y-3">
+              <PenTool className="w-8 h-8 mx-auto text-stone-400" />
+              <p className="font-serif text-lg">Nothing open to edit</p>
+              <p className="text-sm text-stone-500">Tap ✎ on a cut or a generated design, or Edit on a paper cut in the Gallery. Or start from a blank frame.</p>
+              <button type="button" className={`${btnDark} mx-auto`} onClick={() => setEdit({ mode: 'design', doc: { W: 1, H: 1, background: { shape: 'square', color: '#F3EEE4' }, layers: [] }, sourceId: null, title: 'New design' })}>
+                <Plus className="w-4 h-4" /> Blank design
+              </button>
+            </div>
+          </div>
+        )
+      ) : (
       <div className="flex-1 min-h-0 overflow-y-auto p-3 md:p-5">
         {view === 'import' && (
           <ImportView
@@ -80,7 +168,7 @@ export default function CutsApp({ lib, palettes, intent, onIntentDone, onKept })
           />
         )}
         {view === 'collection' && (
-          <CollectionView cuts={cuts} onTrash={(ids) => trash(ids, ids.length > 1 ? `${ids.length} cuts deleted` : 'Cut deleted')} onAdd={lib.add} onImport={() => setView('import')} />
+          <CollectionView cuts={cuts} onTrash={(ids) => trash(ids, ids.length > 1 ? `${ids.length} cuts deleted` : 'Cut deleted')} onAdd={lib.add} onImport={() => setView('import')} onEdit={editCut} />
         )}
         {view === 'references' && (
           <ReferencesView
@@ -104,9 +192,11 @@ export default function CutsApp({ lib, palettes, intent, onIntentDone, onKept })
             savedIds={new Set(saved.map((s) => s.id))}
             onSave={(ds) => { lib.add(ds); onKept?.(ds.length); }}
             onImport={() => setView('import')}
+            onEdit={(d) => editDesign(d)}
           />
         )}
       </div>
+      )}
 
       {undo && (
         <div
@@ -334,7 +424,7 @@ function CutCard({ cut, selected, onToggle, onTrash, actions }) {
   );
 }
 
-function CollectionView({ cuts, onTrash, onAdd, onImport }) {
+function CollectionView({ cuts, onTrash, onAdd, onImport, onEdit }) {
   const [filter, setFilter] = useState('all');
   const [sel, setSel] = useState(() => new Set());
   const [candidates, setCandidates] = useState([]);
@@ -439,6 +529,11 @@ function CollectionView({ cuts, onTrash, onAdd, onImport }) {
             selected={sel.has(r.id)}
             onToggle={() => setSel((s) => { const n = new Set(s); if (n.has(r.id)) n.delete(r.id); else n.add(r.id); return n; })}
             onTrash={() => onTrash([r.id])}
+            actions={
+              <button type="button" onClick={() => onEdit(r)} className="p-1 text-stone-500 hover:text-stone-900" aria-label={`Edit ${r.spec.name}`} title="Edit">
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            }
           />
         ))}
       </div>
@@ -447,7 +542,7 @@ function CollectionView({ cuts, onTrash, onAdd, onImport }) {
 }
 
 // ---------------------------------------------------------------------------------
-function GenerateView({ cuts, palettes, profile, template, clearTemplate, designs, setDesigns, savedIds, onSave, onImport }) {
+function GenerateView({ cuts, palettes, profile, template, clearTemplate, designs, setDesigns, savedIds, onSave, onImport, onEdit }) {
   const [count, setCount] = useState(12);
   const [layout, setLayout] = useState('mix');
   const [background, setBackground] = useState('mix');
@@ -617,6 +712,7 @@ function GenerateView({ cuts, palettes, profile, template, clearTemplate, design
                 label={`#${i + 1}`}
                 saved={savedIds.has(d.id)}
                 onSave={() => onSave([d])}
+                onEdit={() => onEdit(d)}
                 onDownload={() => downloadText(`paper-cut-design-${i + 1}.svg`, designSvg(d, { longestIn: inches }))}
               />
             ))}
@@ -640,7 +736,7 @@ function Seg({ value, set, options, label }) {
   );
 }
 
-function DesignCard({ design, label, saved, onSave, onDownload, onTrash }) {
+function DesignCard({ design, label, saved, onSave, onDownload, onTrash, onEdit }) {
   return (
     <div className="bg-white border border-stone-200 rounded p-2 flex flex-col gap-1.5">
       <div className="relative aspect-square bg-[#F7F4EE] rounded">
@@ -652,6 +748,11 @@ function DesignCard({ design, label, saved, onSave, onDownload, onTrash }) {
           {onSave && (
             <button type="button" onClick={onSave} disabled={saved} className="p-1 text-rose-600 disabled:opacity-100" aria-label={saved ? 'Kept' : 'Keep this design'} title={saved ? 'Kept' : 'Keep'}>
               <Heart className={`w-3.5 h-3.5 ${saved ? 'fill-rose-600' : ''}`} />
+            </button>
+          )}
+          {onEdit && (
+            <button type="button" onClick={onEdit} className="p-1 text-stone-600" aria-label="Edit this design" title="Edit">
+              <Pencil className="w-3.5 h-3.5" />
             </button>
           )}
           <button type="button" onClick={onDownload} className="p-1 text-stone-600" aria-label="Download SVG" title="Download SVG">
