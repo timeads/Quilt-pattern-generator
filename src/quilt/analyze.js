@@ -62,7 +62,7 @@ const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 
 const hex = ([r, g, b]) => '#' + [r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase();
 
 /** Reduce the image to at most `maxColors` fabric colours. Returns a label per pixel. */
-export function quantize(img, maxColors = 5) {
+export function quantize(img, maxColors = 8) {
   const { w, h, data } = img;
   const n = w * h;
   const lab = new Float32Array(n * 3);
@@ -204,7 +204,7 @@ export function roleMap(colors) {
   out[byL[0]] = 'dark';
   out[byL[byL.length - 1]] = 'light';
   const rest = byL.slice(1, -1).sort((a, b) => colors[b].count - colors[a].count);
-  rest.forEach((k, j) => { out[k] = ['medium', 'accent', 'ground'][j] || 'ground'; });
+  rest.forEach((k, j) => { out[k] = ['medium', 'accent', 'ground', 'accent2', 'accent3', 'accent4'][j] || 'accent4'; });
   return out;
 }
 

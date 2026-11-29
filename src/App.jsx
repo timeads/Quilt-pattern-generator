@@ -27,6 +27,7 @@ import {
   RefreshCw,
   X,
   ImagePlus,
+  Plus,
 } from 'lucide-react';
 import { round, closeRing, sampleArc, transformUnitPoint, mkPoly, UNITS } from './quilt/units.js';
 import BlockImport from './quilt/BlockImport.jsx';
@@ -438,6 +439,8 @@ const TRADITIONAL_BLOCKS = {
     ],
   },
 };
+
+const MODERN_PALETTE_IDS = ['modern-solids', 'gees-bend-denim', 'scandi-minimal', 'bauhaus-primary'];
 
 const PALETTES = [
   {
@@ -887,7 +890,7 @@ function buildSettingShapes(spec) {
       for (let c = 0; c < cols; c++) {
         const bx = ix + c * (cw + sw);
         const by = iy + r * (ch + sw);
-        shapes.push(...tintBlock(instantiateBlock(block, bx, by, cw, ch, `b_${r}_${c}`), spec, `${r}_${c}`));
+        shapes.push(...tintBlock(instantiateBlock(block, bx, by, cw, ch, `b_${r}_${c}`), spec, `${r}_${c}`).shapes);
         if (c < cols - 1) shapes.push(rect(`sv_${r}_${c}`, 'light', bx + cw, by, sw, ch));
         if (r < rows - 1) shapes.push(rect(`sh_${r}_${c}`, 'light', bx, by + ch, cw, sw));
         if (r < rows - 1 && c < cols - 1) shapes.push(rect(`cn_${r}_${c}`, 'accent', bx + cw, by + ch, sw, sw));
@@ -910,7 +913,14 @@ function buildSettingShapes(spec) {
     for (let c = 0; c < cols; c++) {
       const bx = ix + c * bw;
       if (c % 2 === 1) shapes.push(rect(`bar_${c}`, 'ground', bx, iy, bw, ih));
-      else for (let r = 0; r < rows; r++) shapes.push(...tintBlock(instantiateBlock(block, bx, iy + r * bh, bw, bh, `st_${r}_${c}`), spec, `${r}_${c}`));
+      else {
+        let above = null;
+        for (let r = 0; r < rows; r++) {
+          const t = tintBlock(instantiateBlock(block, bx, iy + r * bh, bw, bh, `st_${r}_${c}`), spec, `${r}_${c}`, [bx, iy + r * bh, bw, bh], above ? [above] : []);
+          shapes.push(...t.shapes);
+          above = t.edge;
+        }
+      }
     }
   } else if (type === 'medallion') {
     const cx = ix + iw / 2;
@@ -926,11 +936,14 @@ function buildSettingShapes(spec) {
     const midR = rows / 2;
     const midC = cols / 2;
     // Scale play: some blocks take a 2×2 or 3×3 patch of the grid (k = how many grid squares across)
+    const edgeAt = Array.from({ length: rows }, () => new Array(cols).fill(null)); // edge colour of the block covering each square
     for (const { r, c, k } of scaleLayout(rows, cols, spec.setting.scaleMix, `${spec.seed}:scale`)) {
       const bx = ix + c * bw;
       const by = iy + r * bh;
+      const fill = (role) => { for (let y = r; y < Math.min(rows, r + k); y++) for (let x = c; x < Math.min(cols, c + k); x++) edgeAt[y][x] = role; };
       if (k === 1 && type === 'alternate-plain' && (r + c) % 2 === 1) {
         shapes.push(rect(`ap_${r}_${c}`, 'ground', bx, by, bw, bh));
+        fill('ground');
       } else {
         let rot = 0;
         if (type === 'worm-fence') rot = (r + c) % 4;
@@ -939,7 +952,15 @@ function buildSettingShapes(spec) {
         else if (type === 'light-and-dark') rot = (r + c) % 2 === 0 ? 0 : 2;
         else if (type === 'streak-of-lightning') rot = r % 2 === 0 ? 0 : 1;
         else if (type === 'row') rot = r % 4;
-        shapes.push(...tintBlock(instantiateBlock(rotateBlockSpec(block, rot), bx, by, bw * k, bh * k, `b_${r}_${c}`), spec, `${r}_${c}`));
+        // the blocks already placed to the left and above
+        const avoid = [];
+        for (let y = r; y < Math.min(rows, r + k); y++) if (c > 0 && edgeAt[y][c - 1]) avoid.push(edgeAt[y][c - 1]);
+        for (let x = c; x < Math.min(cols, c + k); x++) if (r > 0 && edgeAt[r - 1][x]) avoid.push(edgeAt[r - 1][x]);
+        // blocks along the outside also keep clear of the border's colour
+        if (bIn > 0 && (r === 0 || c === 0 || r + k >= rows || c + k >= cols)) avoid.push(borderRole);
+        const t = tintBlock(instantiateBlock(rotateBlockSpec(block, rot), bx, by, bw * k, bh * k, `b_${r}_${c}`), spec, `${r}_${c}`, [bx, by, bw * k, bh * k], avoid);
+        shapes.push(...t.shapes);
+        fill(t.edge);
       }
     }
   }
@@ -947,16 +968,51 @@ function buildSettingShapes(spec) {
   return clipShapesToRug(shapes, W, H, shape, bIn);
 }
 
-/** Each block its own colours: turn the roles round by a per-block amount (pieces stay distinct). */
-const ROLE_ORDER = ['dark', 'medium', 'light', 'accent', 'ground'];
-function tintBlock(shapes, spec, key) {
-  if (!spec.setting.colorVary) return shapes;
-  const shift = createRng(`${spec.seed}:tint:${key}`).int(0, ROLE_ORDER.length - 1);
-  if (!shift) return shapes;
-  return shapes.map((s) => {
-    const i = ROLE_ORDER.indexOf(s.role);
-    return i < 0 ? s : { ...s, role: ROLE_ORDER[(i + shift) % ROLE_ORDER.length] };
-  });
+// Colour roles, in order. The first five are the classic dye roles; palettes may add up to three more.
+const BASE_ROLES = ['dark', 'medium', 'light', 'accent', 'ground'];
+const EXTRA_ROLES = ['accent2', 'accent3', 'accent4'];
+const ROLE_LABELS = { accent2: 'Accent 2', accent3: 'Accent 3', accent4: 'Accent 4' };
+
+/** The colour that shows most around a block's edge (what its neighbours sit against). */
+function edgeRole(shapes, x, y, w, h) {
+  const counts = {};
+  const N = 10;
+  const pts = [];
+  for (let i = 0; i < N; i++) {
+    const t = (i + 0.5) / N;
+    const ex = w * 0.02, ey = h * 0.02;
+    pts.push([x + t * w, y + ey], [x + t * w, y + h - ey], [x + ex, y + t * h], [x + w - ex, y + t * h]);
+  }
+  for (const [px, py] of pts) {
+    for (let i = shapes.length - 1; i >= 0; i--) {
+      if (pointInRing(px, py, shapes[i].rings[0])) { counts[shapes[i].role] = (counts[shapes[i].role] || 0) + 1; break; }
+    }
+  }
+  let best = null;
+  for (const r of Object.keys(counts)) if (!best || counts[r] > counts[best]) best = r;
+  return best;
+}
+
+/**
+ * Each block its own colours: turn the palette's roles round by a per-block amount (pieces in a
+ * block stay distinct). The amount is picked so the block's edge colour differs from the blocks
+ * already beside it (avoid), so neighbours never run together.
+ */
+function tintBlock(shapes, spec, key, rect, avoid = []) {
+  if (!spec.setting.colorVary) return { shapes, edge: rect ? edgeRole(shapes, ...rect) : null };
+  const order = Object.keys(spec.palette?.roles || {}).length ? Object.keys(spec.palette.roles) : BASE_ROLES;
+  const n = order.length;
+  const start = createRng(`${spec.seed}:tint:${key}`).int(0, n - 1);
+  const edge0 = rect ? edgeRole(shapes, ...rect) : null;
+  let shift = start;
+  if (edge0 && avoid.length && order.includes(edge0)) {
+    for (let k = 0; k < n; k++) {
+      const sh = (start + k) % n;
+      if (!avoid.includes(order[(order.indexOf(edge0) + sh) % n])) { shift = sh; break; }
+    }
+  }
+  const map = (r) => { const i = order.indexOf(r); return i < 0 ? r : order[(i + shift) % n]; };
+  return { shapes: shift ? shapes.map((s) => ({ ...s, role: map(s.role) })) : shapes, edge: edge0 ? map(edge0) : null };
 }
 
 /**
@@ -1743,7 +1799,7 @@ export default function PatternRecipesStudio() {
           return ref ? { reference: { id: ref.id, name: ref.spec.name, tree: ref.spec.tree, roles: ref.spec.roles, trace: ref.spec.trace, aspect: ref.spec.aspect }, refVariation: opts.refVariation ?? refVariation } : {};
         })() : {}),
       },
-      constraints: { minFeatureIn: MIN_FEATURE_IN, maxColors: 6 },
+      constraints: { minFeatureIn: MIN_FEATURE_IN, maxColors: 8 },
       parentId: opts.parentId,
       source: opts.source,
     };
@@ -2494,37 +2550,85 @@ export default function PatternRecipesStudio() {
 
           {/* Role-Based Dye Palette */}
           <div className="space-y-2 pt-3 border-t border-stone-200">
-            <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Role-Based Dye Palette</div>
-            <div className="space-y-1">
-              {allPalettes.map((p) => (
-                <div key={p.id} className="flex items-stretch gap-1">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectPalette(p.id)}
-                    className={`flex-1 min-w-0 px-2 py-1.5 rounded border flex items-center justify-between text-[11px] ${
-                      paletteId === p.id ? 'border-stone-900 bg-white font-medium' : 'border-stone-200 bg-white/70'
-                    }`}
-                  >
-                    <span className="truncate">{p.name}</span>
-                    <span className="flex gap-0.5 shrink-0">
-                      {Object.values(p.roles).map((hex, i) => (
-                        <span key={i} className="w-2.5 h-2.5 rounded-sm border border-black/10" style={{ background: hex }} />
-                      ))}
-                    </span>
-                  </button>
-                  {p.id.startsWith('saved-') && (
+            <div className="flex items-center justify-between">
+              <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Palette</div>
+              <span className="text-[11px] text-stone-500">{Object.keys(customRoles).length} colours</span>
+            </div>
+            <div className="flex items-stretch gap-1">
+              <select
+                value={allPalettes.some((p) => p.id === paletteId) ? paletteId : ''}
+                onChange={(e) => e.target.value && handleSelectPalette(e.target.value)}
+                className="flex-1 min-w-0 border border-stone-300 bg-white rounded px-2 py-1.5"
+                aria-label="Palette"
+              >
+                {!allPalettes.some((p) => p.id === paletteId) && <option value="">{paletteId === 'generated' ? 'Generated (not saved)' : 'Custom (not saved)'}</option>}
+                <optgroup label="Historic">
+                  {PALETTES.filter((p) => !MODERN_PALETTE_IDS.includes(p.id)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </optgroup>
+                <optgroup label="Modern">
+                  {PALETTES.filter((p) => MODERN_PALETTE_IDS.includes(p.id)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </optgroup>
+                {savedPalettes.length > 0 && (
+                  <optgroup label="My palettes">
+                    {savedPalettes.map((p) => <option key={p.id} value={p.id}>{p.name} · {Object.keys(p.roles).length}</option>)}
+                  </optgroup>
+                )}
+              </select>
+              {paletteId.startsWith('saved-') && (
+                <button
+                  type="button"
+                  onClick={() => handleDeletePalette(paletteId)}
+                  className="px-2 border border-stone-300 bg-white rounded hover:bg-stone-100"
+                  title="Delete this palette"
+                  aria-label={`Delete palette ${allPalettes.find((p) => p.id === paletteId)?.name || ''}`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            {/* the palette's colours: tap one to change it */}
+            <div className="grid grid-cols-4 gap-1">
+              {Object.entries(customRoles).map(([role, hex]) => (
+                <div key={role} className="relative">
+                  <label className="flex flex-col items-center gap-0.5 cursor-pointer">
+                    <input
+                      type="color"
+                      value={hex}
+                      onChange={(e) => setCustomRoles((prev) => ({ ...prev, [role]: e.target.value }))}
+                      className="w-full h-7 p-0 border border-stone-300 rounded cursor-pointer"
+                      aria-label={`${ROLE_LABELS[role] || role} colour`}
+                    />
+                    <span className="text-[9px] capitalize text-stone-500">{ROLE_LABELS[role] || role}</span>
+                  </label>
+                  {EXTRA_ROLES.includes(role) && (
                     <button
                       type="button"
-                      onClick={() => handleDeletePalette(p.id)}
-                      className="px-1.5 border border-stone-200 bg-white/70 rounded hover:bg-stone-100 text-stone-500"
-                      title={`Delete “${p.name}”`}
-                      aria-label={`Delete palette ${p.name}`}
+                      onClick={() => setCustomRoles((prev) => { const n = { ...prev }; delete n[role]; return n; })}
+                      className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-stone-900 text-white text-[10px] leading-4 text-center"
+                      aria-label={`Remove ${ROLE_LABELS[role]}`}
+                      title="Remove this colour"
                     >
-                      <Trash2 className="w-3 h-3" />
+                      ×
                     </button>
                   )}
                 </div>
               ))}
+              {Object.keys(customRoles).length < BASE_ROLES.length + EXTRA_ROLES.length && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = EXTRA_ROLES.find((r) => !(r in customRoles));
+                    if (!next) return;
+                    const pick = generatePalette(`${seed}:${next}:${Date.now()}`).roles.accent;
+                    setCustomRoles((prev) => ({ ...prev, [next]: pick }));
+                    setPaletteId('custom');
+                  }}
+                  className="h-7 border border-dashed border-stone-300 rounded text-[11px] flex items-center justify-center gap-0.5 hover:bg-stone-100"
+                  title="Add another colour (up to 8). Extra colours are used by Vary colours block to block, the free-form styles and references."
+                >
+                  <Plus className="w-3 h-3" /> Colour
+                </button>
+              )}
             </div>
             <div className="flex gap-1">
               <button
@@ -2539,23 +2643,10 @@ export default function PatternRecipesStudio() {
                 type="button"
                 onClick={handleSavePalette}
                 className="flex-1 px-2 py-1.5 border border-stone-300 bg-white rounded hover:bg-stone-100 text-[11px] flex items-center justify-center gap-1"
-                title="Save the current colors to your palette list (kept in this browser)"
+                title="Save the current colors to your palette list"
               >
                 <Save className="w-3 h-3" /> Save palette
               </button>
-            </div>
-            <div className="grid grid-cols-5 gap-1 pt-1">
-              {Object.entries(customRoles).map(([role, hex]) => (
-                <label key={role} className="flex flex-col items-center gap-0.5 cursor-pointer">
-                  <input
-                    type="color"
-                    value={hex}
-                    onChange={(e) => setCustomRoles((prev) => ({ ...prev, [role]: e.target.value }))}
-                    className="w-full h-6 p-0 border border-stone-300 rounded cursor-pointer"
-                  />
-                  <span className="text-[9px] capitalize text-stone-500">{role}</span>
-                </label>
-              ))}
             </div>
           </div>
 
