@@ -28,9 +28,11 @@ import {
   X,
   ImagePlus,
   Plus,
+  PenSquare,
 } from 'lucide-react';
 import { round, closeRing, sampleArc, transformUnitPoint, mkPoly, UNITS } from './quilt/units.js';
 import BlockImport from './quilt/BlockImport.jsx';
+import BlockCreator from './quilt/BlockCreator.jsx';
 import { blockSvg, treeRects, treeSvg, varyTree, traceSvg, varyTrace } from './quilt/analyze.js';
 
 // ============================================================================
@@ -935,6 +937,7 @@ function buildSettingShapes(spec) {
   } else {
     const midR = rows / 2;
     const midC = cols / 2;
+    const chaoticBlocks = spec.chaos.mode === 'chaotic' && spec.chaos.chaoticSub === 'blocks';
     // Scale play: some blocks take a 2×2 or 3×3 patch of the grid (k = how many grid squares across)
     const edgeAt = Array.from({ length: rows }, () => new Array(cols).fill(null)); // edge colour of the block covering each square
     for (const { r, c, k } of scaleLayout(rows, cols, spec.setting.scaleMix, `${spec.seed}:scale`)) {
@@ -958,7 +961,27 @@ function buildSettingShapes(spec) {
         for (let x = c; x < Math.min(cols, c + k); x++) if (r > 0 && edgeAt[r - 1][x]) avoid.push(edgeAt[r - 1][x]);
         // blocks along the outside also keep clear of the border's colour
         if (bIn > 0 && (r === 0 || c === 0 || r + k >= rows || c + k >= cols)) avoid.push(borderRole);
-        const t = tintBlock(instantiateBlock(rotateBlockSpec(block, rot), bx, by, bw * k, bh * k, `b_${r}_${c}`), spec, `${r}_${c}`, [bx, by, bw * k, bh * k], avoid);
+        // chaotic blocks: each square may take another block from the mix, turn at random, and sit wonky
+        let use = block;
+        let extraTurn = 0;
+        let tilt = 0;
+        if (chaoticBlocks) {
+          const cr = createRng(`${spec.seed}:mix:${r}:${c}`);
+          const mix = spec.setting.blockMix || [];
+          if (mix.length && cr.chance((spec.chaos.mixRate ?? 50) / 100)) use = mix[cr.int(0, mix.length - 1)];
+          if (cr.chance((spec.chaos.turnRate ?? 0) / 100)) extraTurn = cr.int(1, 3);
+          tilt = cr.float(-1, 1) * ((spec.chaos.wonk ?? 0) / 100) * 20;
+        }
+        let built = instantiateBlock(rotateBlockSpec(use, rot + extraTurn), bx, by, bw * k, bh * k, `b_${r}_${c}`);
+        if (Math.abs(tilt) > 0.2) {
+          // tilt the block, shrunk so it stays inside its square, on a square of ground
+          const a = (Math.abs(tilt) * Math.PI) / 180;
+          const f = 1 / (Math.cos(a) + Math.sin(a));
+          const cx = bx + (bw * k) / 2, cy = by + (bh * k) / 2;
+          built = rotateShapesAround(built.map((sh) => ({ ...sh, rings: sh.rings.map((ring) => ring.map(([x, y]) => [cx + (x - cx) * f, cy + (y - cy) * f])) })), cx, cy, tilt);
+          shapes.push(rect(`wk_${r}_${c}`, spec.chaos.wonkRole || 'ground', bx, by, bw * k, bh * k));
+        }
+        const t = tintBlock(built, spec, `${r}_${c}`, [bx, by, bw * k, bh * k], avoid);
         shapes.push(...t.shapes);
         fill(t.edge);
       }
@@ -1060,7 +1083,8 @@ function scaleLayout(rows, cols, mix = 'even', seed = 'scale') {
 
 /** True when chaos threw away the block layout (and its border) for a freeform one. */
 function layoutReplaced(chaos) {
-  if (chaos.mode === 'chaotic') return true;
+  // 'blocks' chaos keeps the block grid and works on the blocks themselves
+  if (chaos.mode === 'chaotic') return chaos.chaoticSub !== 'blocks';
   return chaos.mode === 'improvisational' && (chaos.stripVariance > 60 || chaos.symmetryBreak > 65);
 }
 
@@ -1325,6 +1349,12 @@ function applyChaos(baseShapes, spec) {
       const prob = (chaos.colorRuleBreak / 100) * 0.35;
       shapes = shapes.map((s) => (rng.chance(prob) ? { ...s, role: rng.pick(roles) } : s));
     }
+  } else if (chaos.mode === 'chaotic' && chaos.chaoticSub === 'blocks') {
+    // the blocks were already mixed, turned and tilted when laid out; here pieces break colour rules
+    if (chaos.colorRuleBreak > 0) {
+      const prob = (chaos.colorRuleBreak / 100) * 0.4;
+      shapes = shapes.map((s) => (!s.border && rng.chance(prob) ? { ...s, role: rng.pick(roles) } : s));
+    }
   } else if (chaos.mode === 'chaotic') {
     if (chaos.chaoticSub === 'crazy') shapes = field(buildVoronoiCrazyQuilt(rng, fw, fh, roles, pieces, chaos.evenness ?? 0));
     else if (chaos.chaoticSub === 'sampler') shapes = field(buildSamplerShapes(rng, fw, fh, roles, Math.max(2, Math.round(pieces / 2))));
@@ -1392,8 +1422,10 @@ function buildRecipe(spec, shapes) {
       : spec.chaos.stripVariance > 60
       ? 'irregular strips'
       : 'housetop fashion';
-  const modeNote =
-    spec.chaos.mode === 'improvisational'
+  const chaosBlocks = spec.chaos.mode === 'chaotic' && spec.chaos.chaoticSub === 'blocks';
+  const modeNote = chaosBlocks
+    ? ` Laid with abandon: ${(spec.setting.blockMix || []).length ? `${spec.setting.blockMix.length + 1} different blocks mixed as they come` : 'one block throughout'}${spec.chaos.turnRate ? ', some turned at random' : ''}${spec.chaos.wonk ? ', set wonky on a plain ground' : ''}.`
+    : spec.chaos.mode === 'improvisational'
       ? ' Pieced freely by eye in the improvisational spirit, allowing strips and seams to wander.'
       : '';
   const borderText = bIn > 0 ? ` The border is ${bIn} inches wide, ${borderPhrase}.` : '';
@@ -1573,6 +1605,12 @@ export default function PatternRecipesStudio() {
   const [blockSizeIn, setBlockSizeIn] = useState(12);
   const [scaleMix, setScaleMix] = useState('even');
   const [colorVary, setColorVary] = useState(false);
+  // chaotic blocks: which other blocks get mixed in, and how wild
+  const [mixIds, setMixIds] = useState([]);
+  const [mixRate, setMixRate] = useState(50);
+  const [turnRate, setTurnRate] = useState(30);
+  const [wonk, setWonk] = useState(0);
+  const [creatorOpen, setCreatorOpen] = useState(null); // null | {} new | { rec } edit
   const [refId, setRefId] = useState(null);
   const [refVariation, setRefVariation] = useState(0);
   const [importOpen, setImportOpen] = useState(false);
@@ -1761,10 +1799,16 @@ export default function PatternRecipesStudio() {
     const useSetting = opts.setting ?? setting;
     const useMode = opts.mode ?? mode;
     const useSub = opts.chaoticSub ?? chaoticSub;
-    const mine = String(useBlockId).startsWith('mine:') ? myBlocks.find((b) => `mine:${b.id}` === useBlockId) : null;
-    const block = mine
-      ? JSON.parse(JSON.stringify(mine.spec.block))
-      : buildBlock(rng.fork('blk'), String(useBlockId).startsWith('mine:') ? 'shoofly' : useBlockId, useGrid, useSym);
+    const resolve = (id, label) => {
+      const mine = String(id).startsWith('mine:') ? myBlocks.find((b) => `mine:${b.id}` === id) : null;
+      return mine
+        ? JSON.parse(JSON.stringify(mine.spec.block))
+        : buildBlock(rng.fork(label), String(id).startsWith('mine:') ? 'shoofly' : id, useGrid, useSym);
+    };
+    const block = resolve(useBlockId, 'blk');
+    const blockMix = useMode === 'chaotic' && useSub === 'blocks'
+      ? mixIds.filter((id) => id !== useBlockId && (TRADITIONAL_BLOCKS[id] || myBlocks.some((b) => `mine:${b.id}` === id))).map((id, i) => resolve(id, `mix${i}`))
+      : [];
     return {
       id: `pat_${useSeed}_${catNo}_${uid()}`,
       catalogNo: catNo,
@@ -1777,6 +1821,7 @@ export default function PatternRecipesStudio() {
         blockSizeIn: opts.blockSizeIn ?? blockSizeIn,
         scaleMix: opts.scaleMix ?? scaleMix,
         colorVary: opts.colorVary ?? colorVary,
+        ...(blockMix.length ? { blockMix } : {}),
         borderIn: borderStyle === 'none' ? 0 : 3,
         borderStyle,
         borderRole: 'dark',
@@ -1794,6 +1839,7 @@ export default function PatternRecipesStudio() {
         colorRuleBreak,
         pieces,
         evenness,
+        ...(useSub === 'blocks' ? { mixRate, turnRate, wonk } : {}),
         ...(useSub === 'reference' && useMode === 'chaotic' ? (() => {
           const ref = myLayouts.find((r) => r.id === (opts.refId ?? refId)) || myLayouts[0];
           return ref ? { reference: { id: ref.id, name: ref.spec.name, tree: ref.spec.tree, roles: ref.spec.roles, trace: ref.spec.trace, aspect: ref.spec.aspect }, refVariation: opts.refVariation ?? refVariation } : {};
@@ -1811,7 +1857,7 @@ export default function PatternRecipesStudio() {
     if (activeRecord) return { ...activeRecord.spec, palette: { name: paletteName, roles: { ...customRoles } } };
     return makeSpec();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeRecord, seed, blockId, myBlocks, myLayouts, refId, refVariation, colorVary, blockSizeIn, scaleMix, grid, symmetry, setting, borderStyle, rugIdx, customRoles, paletteName, catalogSeq, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, pieces, evenness, briefInput]);
+  }, [activeRecord, seed, blockId, mixIds, mixRate, turnRate, wonk, myBlocks, myLayouts, refId, refVariation, colorVary, blockSizeIn, scaleMix, grid, symmetry, setting, borderStyle, rugIdx, customRoles, paletteName, catalogSeq, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, pieces, evenness, briefInput]);
 
   const fieldReplaced = layoutReplaced(currentSpec.chaos);
 
@@ -2258,6 +2304,7 @@ export default function PatternRecipesStudio() {
             {mode === 'chaotic' && (
               <div className="grid grid-cols-2 gap-1 pt-1">
                 {[
+                  { id: 'blocks', label: 'Blocks' },
                   { id: 'crazy', label: 'Crazy Quilt' },
                   { id: 'sampler', label: 'Sampler' },
                   { id: 'fracture', label: 'Fracture' },
@@ -2319,7 +2366,44 @@ export default function PatternRecipesStudio() {
               </div>
             )}
 
-            {mode === 'chaotic' && chaoticSub !== 'reference' && (
+            {mode === 'chaotic' && chaoticSub === 'blocks' && (
+              <div className="space-y-2 pt-2 border-t border-stone-200">
+                <p className="text-[11px] text-stone-500 leading-snug">Keeps your block grid and lets chaos loose on it. Block, setting, size, scale and colour options below still apply.</p>
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] text-stone-600"><span>Mix in these blocks</span><span>{mixIds.filter((id) => id !== blockId).length} chosen</span></div>
+                  <div className="max-h-40 overflow-y-auto rounded border border-stone-300 bg-white p-1 grid grid-cols-1 gap-0.5">
+                    {[
+                      ...myBlocks.map((b) => ({ id: `mine:${b.id}`, name: b.spec.name, block: b.spec.block, mine: true })),
+                      ...Object.entries(TRADITIONAL_BLOCKS).filter(([id]) => id !== 'procedural').map(([id, b]) => ({ id, name: b.name })),
+                    ].filter((o) => o.id !== blockId).map((o) => (
+                      <label key={o.id} className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-stone-100 cursor-pointer text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={mixIds.includes(o.id)}
+                          onChange={(e) => { setMixIds((prev) => (e.target.checked ? [...prev, o.id] : prev.filter((x) => x !== o.id))); setActiveId(null); }}
+                        />
+                        {o.block && <span className="w-5 h-5 shrink-0 rounded-sm overflow-hidden bg-white" dangerouslySetInnerHTML={{ __html: blockSvg(o.block, customRoles) }} />}
+                        <span className="truncate">{o.name}</span>
+                        {o.mine && <span className="ml-auto text-[9px] uppercase tracking-wide opacity-70">mine</span>}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                {[
+                  { label: 'Mix (how often other blocks appear)', val: mixRate, set: setMixRate },
+                  { label: 'Turns (blocks turned at random)', val: turnRate, set: setTurnRate },
+                  { label: 'Wonky (blocks tilted)', val: wonk, set: setWonk },
+                  { label: 'Colour break', val: colorRuleBreak, set: setColorRuleBreak },
+                ].map((sl) => (
+                  <div key={sl.label} className="space-y-0.5">
+                    <div className="flex justify-between text-[11px] text-stone-600"><span>{sl.label}</span><span className="font-mono">{sl.val}</span></div>
+                    <input type="range" min={0} max={100} value={sl.val} onChange={(e) => { sl.set(Number(e.target.value)); setActiveId(null); }} className="w-full" aria-label={sl.label} />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {mode === 'chaotic' && chaoticSub !== 'reference' && chaoticSub !== 'blocks' && (
               <div className="space-y-2 pt-2 border-t border-stone-200">
                 {[
                   { label: chaoticSub === 'sampler' ? 'Pieces (blocks ×2)' : 'Pieces', val: pieces, set: setPieces, min: 6, max: 60 },
@@ -2403,6 +2487,14 @@ export default function PatternRecipesStudio() {
                 <option value={blockId}>Deleted block</option>
               )}
             </select>
+            <button
+              type="button"
+              disabled={fieldReplaced}
+              onClick={() => setCreatorOpen({})}
+              className="w-full px-2.5 py-2 rounded-xl border-2 border-stone-300 bg-white font-semibold flex items-center justify-center gap-1.5 hover:bg-stone-100 disabled:opacity-50"
+            >
+              <PenSquare className="w-4 h-4" /> Create a block
+            </button>
             {(() => {
               const mine = myBlocks.find((b) => `mine:${b.id}` === blockId);
               return (
@@ -2420,6 +2512,17 @@ export default function PatternRecipesStudio() {
                   >
                     <ImagePlus className="w-4 h-4" /> Upload a block image
                   </button>
+                  {mine && !mine.spec.block.trace && (
+                    <button
+                      type="button"
+                      onClick={() => setCreatorOpen({ rec: mine })}
+                      className="p-2 rounded-xl border-2 border-stone-300 bg-white hover:bg-stone-100"
+                      aria-label={`Edit ${mine.spec.name}`}
+                      title="Edit this block"
+                    >
+                      <PenSquare className="w-4 h-4" />
+                    </button>
+                  )}
                   {mine && (
                     <button
                       type="button"
@@ -2976,9 +3079,14 @@ export default function PatternRecipesStudio() {
                     <h2 className="font-display font-extrabold text-2xl tracking-tight">Your references</h2>
                     <p className="text-xs text-stone-500">Quilts and blocks you've uploaded. Rename them, note where they're from, and use them in the maker.</p>
                   </div>
-                  <button type="button" onClick={() => setImportOpen(true)} className="btn-cta px-4 py-2 text-sm flex items-center gap-1.5">
-                    <ImagePlus className="w-4 h-4" /> Upload a reference
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => setCreatorOpen({})} className="px-4 py-2 rounded-2xl border-2 border-stone-900 bg-white font-semibold text-sm flex items-center gap-1.5 hover:bg-stone-50">
+                      <PenSquare className="w-4 h-4" /> Create a block
+                    </button>
+                    <button type="button" onClick={() => setImportOpen(true)} className="btn-cta px-4 py-2 text-sm flex items-center gap-1.5">
+                      <ImagePlus className="w-4 h-4" /> Upload a reference
+                    </button>
+                  </div>
                 </div>
                 {blocksLib.items.length === 0 ? (
                   <p className="card p-4 text-sm text-stone-500">Nothing yet. Upload a photo of a quilt: a repeating block joins your blocks, and a one-off quilt becomes a reference the maker can rebuild or vary.</p>
@@ -2990,6 +3098,7 @@ export default function PatternRecipesStudio() {
                         rec={rec}
                         roles={customRoles}
                         onChange={(patch) => blocksLib.update(rec.id, { spec: { ...rec.spec, ...patch } })}
+                        onEdit={rec.spec.kind !== 'layout' && !rec.spec.block?.trace ? () => setCreatorOpen({ rec }) : null}
                         onUse={() => {
                           if (rec.spec.kind === 'layout') {
                             setMode('chaotic');
@@ -3129,6 +3238,33 @@ export default function PatternRecipesStudio() {
         </div>
       )}
 
+      {creatorOpen && (
+        <BlockCreator
+          roles={customRoles}
+          initial={creatorOpen.rec ? { id: creatorOpen.rec.id, name: creatorOpen.rec.spec.name, block: creatorOpen.rec.spec.block } : null}
+          presets={[
+            ...myBlocks.filter((b) => !b.spec.block.trace).map((b) => ({ id: `mine:${b.id}`, name: `${b.spec.name} (mine)`, block: b.spec.block })),
+            ...Object.entries(TRADITIONAL_BLOCKS).filter(([, b]) => b.pattern).map(([id, b]) => ({ id, name: b.name, block: buildBlock(createRng('creator'), id, 3, 'D4') })),
+          ]}
+          onClose={() => setCreatorOpen(null)}
+          onSave={({ name, block }) => {
+            const rec = creatorOpen.rec;
+            if (rec) {
+              blocksLib.update(rec.id, { spec: { ...rec.spec, name, block } });
+              setBlockId(`mine:${rec.id}`);
+            } else {
+              const id = `blk_${uid()}`;
+              blocksLib.add([{ id, kind: 'block', name, note: '', block, image: null, made: true }]);
+              setBlockId(`mine:${id}`);
+            }
+            if (layoutReplaced({ mode, chaoticSub, stripVariance, symmetryBreak })) setMode('strict');
+            setActiveId(null);
+            setCreatorOpen(null);
+            setNotice({ text: rec ? `“${name}” updated` : `“${name}” added to your blocks`, noOpen: true });
+          }}
+        />
+      )}
+
       {importOpen && (
         <BlockImport
           initialKind={importOpen === true ? null : importOpen}
@@ -3198,7 +3334,7 @@ export default function PatternRecipesStudio() {
 
 
 // One uploaded reference in Sources: picture, editable name and note, and how to use it.
-function ReferenceCard({ rec, roles, onChange, onUse, onDelete }) {
+function ReferenceCard({ rec, roles, onChange, onUse, onDelete, onEdit }) {
   const sp = rec.spec;
   const [name, setName] = useState(sp.name);
   const [note, setNote] = useState(sp.note || '');
@@ -3213,7 +3349,11 @@ function ReferenceCard({ rec, roles, onChange, onUse, onDelete }) {
     <article className="card p-3 space-y-2 text-xs">
       <div className="grid grid-cols-2 gap-2">
         <div className="aspect-square rounded-xl bg-stone-100 overflow-hidden flex items-center justify-center">
-          {sp.image ? <img src={sp.image} alt={`Uploaded image of ${sp.name}`} className="w-full h-full object-contain" /> : <span className="text-stone-400 px-2 text-center">No photo kept</span>}
+          {sp.image
+            ? <img src={sp.image} alt={`Uploaded image of ${sp.name}`} className="w-full h-full object-contain" />
+            : !isLayout
+              ? <div className="w-full h-full p-1.5 [&>svg]:w-full [&>svg]:h-full" dangerouslySetInnerHTML={{ __html: blockSvg(sp.block, roles, { tile: 2 }) }} />
+              : <span className="text-stone-400 px-2 text-center">No photo kept</span>}
         </div>
         <div className="aspect-square rounded-xl bg-stone-100 p-1.5 flex items-center justify-center [&>svg]:max-h-full" dangerouslySetInnerHTML={{ __html: pic }} />
       </div>
@@ -3227,7 +3367,7 @@ function ReferenceCard({ rec, roles, onChange, onUse, onDelete }) {
         aria-label={`Name of ${sp.name}`}
       />
       <div className="px-1.5 text-stone-500">
-        {isLayout ? `Whole quilt · ${sp.pieces} pieces${sp.trace ? ' · traced' : ''}` : sp.block.trace ? 'Block · traced shapes' : `Block · ${sp.block.grid} × ${sp.block.grid} grid`} · added {new Date(sp.createdAt || rec.updatedAt || Date.now()).toLocaleDateString()}
+        {isLayout ? `Whole quilt · ${sp.pieces} pieces${sp.trace ? ' · traced' : ''}` : sp.block.trace ? 'Block · traced shapes' : `Block · ${sp.block.grid} × ${sp.block.grid} grid${sp.made ? ' · made here' : ''}`} · added {new Date(sp.createdAt || rec.updatedAt || Date.now()).toLocaleDateString()}
       </div>
       <textarea
         value={note}
@@ -3242,6 +3382,11 @@ function ReferenceCard({ rec, roles, onChange, onUse, onDelete }) {
         <button type="button" onClick={onUse} className="flex-1 px-3 py-2 rounded-xl bg-stone-900 text-white font-semibold">
           {isLayout ? 'Use as reference' : 'Use this block'}
         </button>
+        {onEdit && (
+          <button type="button" onClick={onEdit} className="px-3 py-2 rounded-xl border-2 border-stone-300 bg-white hover:bg-stone-100" aria-label={`Edit ${sp.name}`}>
+            <PenSquare className="w-4 h-4" />
+          </button>
+        )}
         <button type="button" onClick={onDelete} className="px-3 py-2 rounded-xl border-2 border-stone-300 bg-white hover:bg-stone-100" aria-label={`Delete ${sp.name}`}>
           <Trash2 className="w-4 h-4" />
         </button>
