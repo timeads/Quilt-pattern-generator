@@ -1,6 +1,7 @@
 // Isometric block models: unit blocks on an integer 3D grid (z up).
 // A block is { x, y, z, k: 'cube' | 'ramp', d: 0..3 (ramp rises toward +x, +y, -x, -y), c?: '#hex' }.
 import { rng } from '../cuts/compose.js';
+import { newShape } from './shapes.js';
 
 export const key = (x, y, z) => `${x},${y},${z}`;
 
@@ -8,6 +9,19 @@ export function blockMap(blocks) {
   const m = new Map();
   for (const b of blocks) m.set(key(b.x, b.y, b.z), b);
   return m;
+}
+
+/** Shift a whole model (blocks and shapes) so its lowest corner sits at 0,0,0, keeping it on the grid. */
+export function normalizeModel({ blocks = [], shapes = [] }) {
+  const xs = [...blocks.map((b) => b.x), ...shapes.map((s) => Math.floor(s.x))];
+  const ys = [...blocks.map((b) => b.y), ...shapes.map((s) => Math.floor(s.y))];
+  const zs = [...blocks.map((b) => b.z), ...shapes.map((s) => Math.floor(s.z))];
+  if (!xs.length) return { blocks: [], shapes: [] };
+  const mx = Math.min(...xs), my = Math.min(...ys), mz = Math.min(...zs);
+  return {
+    blocks: blocks.map((b) => ({ ...b, x: b.x - mx, y: b.y - my, z: b.z - mz })).sort((a, b) => a.z - b.z || a.y - b.y || a.x - b.x),
+    shapes: shapes.map((sh) => ({ ...sh, x: sh.x - mx, y: sh.y - my, z: sh.z - mz })),
+  };
 }
 
 /** Shift so the lowest corner sits at 0,0,0 and order blocks for stable storage. */
@@ -189,8 +203,97 @@ const GENERATORS = {
   },
 };
 
-export const GENERATOR_TYPES = Object.keys(GENERATORS);
-export const TYPE_LABELS = { notched: 'Notched', steps: 'Steps', profile: 'Letter forms', stack: 'Stacks', terraces: 'Terraces', arch: 'Arches' };
+// Generators that use curved and mathematical shapes return { blocks, shapes }
+const SHAPE_GENERATORS = {
+  // Round arches: a single arch, an arch bridging a base, or a row of arches
+  curved(R, N, pick) {
+    const v = new Vox();
+    const shapes = [];
+    const axis = R.pick(['x', 'y']);
+    // an arch's span (its width across the opening) runs across its axis; its depth runs along it
+    const len = (span, depth) => (axis === 'x' ? { w: depth, d: span } : { w: span, d: depth });
+    const style = R.next();
+    const H = R.int(2, Math.max(2, N));
+    const span = R.int(3, Math.max(3, N + 1));
+    const depth = R.int(1, 2);
+    if (style < 0.45) {
+      shapes.push({ ...newShape('arch', 0, 0, 0), axis, ...len(span, depth), h: H, c: pick() });
+    } else if (style < 0.75) {
+      const c = pick();
+      const base = axis === 'x' ? [depth + 2, span + 2] : [span + 2, depth + 2];
+      v.box(0, 0, 0, base[0], base[1], 1, c);
+      shapes.push({ ...newShape('arch', 1, 1, 1), axis, ...len(span, depth), h: H, c: pick() });
+    } else {
+      const n = R.int(2, 3);
+      const c = pick();
+      for (let i = 0; i < n; i++) {
+        const off = i * span;
+        // side by side across the axis: an arcade
+        shapes.push({ ...newShape('arch', axis === 'x' ? 0 : off, axis === 'x' ? off : 0, 0), axis, ...len(span, depth), h: H, c });
+      }
+    }
+    return { blocks: v.list(), shapes };
+  },
+  // Cylinders, tubes and slabs with round holes
+  round(R, N, pick) {
+    const v = new Vox();
+    const shapes = [];
+    const kind = R.pick(['washer', 'plate', 'stack', 'lying', 'quarter']);
+    if (kind === 'washer') {
+      const S = R.int(3, Math.max(3, N + 1));
+      v.box(0, 0, 0, S, S, 1, pick());
+      const r = R.int(2, S - 1);
+      shapes.push({ ...newShape('tube', (S - r) / 2, (S - r) / 2, 1), w: r, d: r, h: R.int(1, 2), c: pick() });
+    } else if (kind === 'plate') {
+      const S = R.int(3, Math.max(3, N + 1));
+      const axis = R.pick(['z', 'x', 'y']);
+      const thick = R.int(1, 2);
+      const dims = axis === 'z' ? { w: S, d: S, h: thick } : axis === 'x' ? { w: thick, d: S, h: S } : { w: S, d: thick, h: S };
+      shapes.push({ ...newShape('holebox', 0, 0, 0), axis, ...dims, c: pick() });
+    } else if (kind === 'stack') {
+      let r = R.int(3, Math.max(3, N + 1));
+      let z = 0;
+      const n = R.int(2, 3);
+      for (let i = 0; i < n && r >= 1; i++) {
+        const h = R.int(1, 2);
+        const off = (R.int(3, Math.max(3, N + 1)) - r) / 2;
+        shapes.push({ ...newShape('cylinder', off, off, z), w: r, d: r, h, c: pick() });
+        z += h;
+        r -= R.int(1, 2);
+      }
+      if (R.chance(0.4)) shapes.push({ ...newShape('cone', shapes[shapes.length - 1].x, shapes[shapes.length - 1].y, z), w: shapes[shapes.length - 1].w, d: shapes[shapes.length - 1].d, h: R.int(1, 2), c: pick() });
+    } else if (kind === 'lying') {
+      const L = R.int(3, Math.max(3, N + 1));
+      v.box(0, 0, 0, L, 2, 1, pick());
+      shapes.push({ ...newShape('cylinder', 0, 0, 1), axis: 'x', w: L, d: 2, h: 2, c: pick() });
+    } else {
+      const W = R.int(2, Math.max(2, N)), D = R.int(1, Math.max(1, N - 1));
+      v.box(0, 0, 0, W, D, 2, pick());
+      shapes.push({ ...newShape('quarter', W, 0, 0), axis: 'y', turn: 1, w: 2, d: D, h: 2, c: pick() });
+    }
+    return { blocks: v.list(), shapes };
+  },
+  // Blocks topped with a dome, cone, pyramid or sphere
+  caps(R, N, pick) {
+    const v = new Vox();
+    const shapes = [];
+    const S = R.int(2, Math.max(2, N));
+    const H = R.int(1, Math.max(1, N - 1));
+    const c = pick();
+    if (R.chance(0.5)) v.box(0, 0, 0, S, S, H, c);
+    else shapes.push({ ...newShape('cylinder', 0, 0, 0), w: S, d: S, h: H, c });
+    const top = R.pick(['dome', 'cone', 'pyramid', 'sphere']);
+    const hh = top === 'sphere' ? S : R.int(1, Math.max(1, S));
+    shapes.push({ ...newShape(top, 0, 0, H), w: S, d: S, h: hh, c: pick() });
+    return { blocks: v.list(), shapes };
+  },
+};
+
+export const GENERATOR_TYPES = [...Object.keys(GENERATORS), ...Object.keys(SHAPE_GENERATORS)];
+export const TYPE_LABELS = {
+  notched: 'Notched', steps: 'Steps', profile: 'Letter forms', stack: 'Stacks', terraces: 'Terraces', arch: 'Block arches',
+  curved: 'Round arches', round: 'Cylinders & holes', caps: 'Domes & cones',
+};
 
 // Turn some exposed top edges into ramps that slope down and away from the rest of the shape
 function addRamps(R, blocks, chance) {
@@ -221,12 +324,18 @@ export function generateModels({ count = 12, size = 4, types = GENERATOR_TYPES, 
     const pal = colors && colors.length ? R.shuffle(colors) : null;
     let ci = 0;
     const pick = () => (pal ? pal[ci++ % pal.length] : undefined);
+    if (SHAPE_GENERATORS[type]) {
+      const made = SHAPE_GENERATORS[type](R, size, pick);
+      out.push({ id: `iso_${Math.random().toString(36).slice(2, 10)}`, type: 'iso', kind: type, ...normalizeModel(made) });
+      i++;
+      continue;
+    }
     let blocks = GENERATORS[type](R, size, pick);
     blocks = settle(largestComponent(blocks));
     if (blocks.length < 3) continue;
     if (ramps > 0) blocks = addRamps(R, blocks, ramps);
     if (R.chance(0.5)) blocks = rotateBlocks(blocks, R.int(1, 3));
-    out.push({ id: `iso_${Math.random().toString(36).slice(2, 10)}`, type: 'iso', kind: type, blocks: normalizeBlocks(blocks) });
+    out.push({ id: `iso_${Math.random().toString(36).slice(2, 10)}`, type: 'iso', kind: type, blocks: normalizeBlocks(blocks), shapes: [] });
     i++;
   }
   return out;

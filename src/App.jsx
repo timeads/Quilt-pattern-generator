@@ -1817,6 +1817,13 @@ export default function PatternRecipesStudio() {
     setPaletteId(id);
   };
 
+  // A palette made in another generator (e.g. the isometric editor) joins the shared list
+  const addPalette = ({ name, roles }) => {
+    const id = `saved-${Date.now()}`;
+    setSavedPalettes((prev) => [...prev, { id, name, roles: { ...roles } }]);
+    return id;
+  };
+
   const handleDeletePalette = (id) => {
     setSavedPalettes((prev) => prev.filter((p) => p.id !== id));
     if (paletteId === id) setPaletteId('custom');
@@ -2061,6 +2068,7 @@ export default function PatternRecipesStudio() {
           palettes={allPalettes}
           intent={isoIntent}
           onIntentDone={clearIsoIntent}
+          onAddPalette={addPalette}
           onKept={(n, updated) => setNotice({ text: updated ? 'Updated in the Gallery' : n > 1 ? `${n} shapes kept in the Gallery` : 'Kept in the Gallery' })}
         />
       ) : generator === 'cuts' ? (
