@@ -1,7 +1,7 @@
 // Isometric illustration generator + editor.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Boxes, Copy, Download, Eraser, FileDown, Heart, MousePointer2, Paintbrush, Palette, Pencil, Plus, Redo2, RotateCcw, RotateCw, Save, Scaling, Shapes, Sparkles, Trash2, Triangle, Undo2,
+  Boxes, Copy, Download, Eraser, Heart, MousePointer2, Paintbrush, Palette, Pencil, Plus, Redo2, RotateCcw, RotateCw, Save, Scaling, Shapes, Sparkles, Trash2, Triangle, Undo2,
 } from 'lucide-react';
 import { generateModels, GENERATOR_TYPES, TYPE_LABELS, rotCell, normalizeModel, key } from './model.js';
 import { isoFaces, isoSvg, worksheetSvg, facesBounds, faceD, project, gridSvg, STYLES, SEAM_W, LINE_W } from './render.js';
@@ -88,9 +88,7 @@ export default function IsoApp({ lib, palettes, intent, onIntentDone, onKept, on
         ))}
       </div>
       {view === 'generate' ? (
-        <div className="flex-1 min-h-0 overflow-y-auto p-3 md:p-5">
-          <GenerateView palettes={palettes} results={results} setResults={setResults} savedIds={savedIds} onKeep={keep} onEdit={edit} />
-        </div>
+        <GenerateView palettes={palettes} results={results} setResults={setResults} savedIds={savedIds} onKeep={keep} onEdit={edit} />
       ) : (
           <Editor
             draft={draft}
@@ -128,6 +126,7 @@ function GenerateView({ palettes, results, setResults, savedIds, onKeep, onEdit 
   const [cols, setCols] = useState(4);
   const [numbers, setNumbers] = useState(true);
   const [inches, setInches] = useState(8);
+  const resultsRef = useRef(null);
 
   const generate = () => {
     const pal = palettes.find((p) => p.id === paletteId);
@@ -140,6 +139,8 @@ function GenerateView({ palettes, results, setResults, savedIds, onKeep, onEdit 
       seed: `${Date.now()}`,
     });
     setResults(models.map((m) => ({ ...m, style: { mode, grid, rot: 0 } })));
+    // On phones the results sit below the options: bring them into view
+    if (window.matchMedia?.('(max-width: 767px)').matches) setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   };
 
   // Changing the look restyles what's already generated
@@ -147,11 +148,13 @@ function GenerateView({ palettes, results, setResults, savedIds, onKeep, onEdit 
     setResults((rs) => rs.map((r) => ({ ...r, style: { ...r.style, mode, grid } })));
   }, [mode, grid, setResults]);
 
+  // Same layout as the quilt studio: options in the left edit bar, results on the right
+  const sec = 'space-y-2 pt-3 border-t border-stone-200';
   return (
-    <div className="max-w-6xl mx-auto space-y-4">
-      <div className="bg-white border border-stone-200 rounded p-3 md:p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-        <div className="md:col-span-2 space-y-1">
-          <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Shapes</div>
+    <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
+      <aside className="md:w-72 shrink-0 md:border-r border-b md:border-b-0 border-stone-300 bg-[#FAF8F4] md:overflow-y-auto p-4 space-y-3 text-xs">
+        <div className="space-y-2">
+          <div className="flex justify-between"><div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Shapes</div><span className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Blocks ↔ Curves</span></div>
           <div className="flex flex-wrap gap-1.5">
             {GENERATOR_TYPES.map((t) => {
               const on = types.includes(t);
@@ -161,7 +164,7 @@ function GenerateView({ palettes, results, setResults, savedIds, onKeep, onEdit 
                   type="button"
                   aria-pressed={on}
                   onClick={() => setTypes((ts) => (on ? (ts.length > 1 ? ts.filter((x) => x !== t) : ts) : [...ts, t]))}
-                  className={`px-3 py-1.5 rounded-full border ${on ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-700 border-stone-300'}`}
+                  className={`px-2.5 py-1.5 rounded-full border ${on ? 'bg-stone-900 text-white border-stone-900' : 'bg-white text-stone-700 border-stone-300'}`}
                 >
                   {TYPE_LABELS[t]}
                 </button>
@@ -169,87 +172,110 @@ function GenerateView({ palettes, results, setResults, savedIds, onKeep, onEdit 
             })}
           </div>
         </div>
-        <div className="space-y-1">
-          <div className="flex justify-between text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
-            <span>Size (blocks across, up to)</span>
-            <span className="font-mono">{size}</span>
-          </div>
-          <input type="range" min={2} max={7} value={size} onChange={(e) => setSize(Number(e.target.value))} className="w-full accent-stone-900" aria-label="Size" />
-        </div>
-        <Seg label="Ramps" value={ramps} set={setRamps} options={[['none', 'None'], ['some', 'Some'], ['lots', 'Lots']]} />
-        <Seg label="Look" value={mode} set={setMode} options={Object.entries(STYLES).map(([k, v]) => [k, v.label])} />
-        <Seg label="Grid" value={grid} set={setGrid} options={[['lines', 'Triangle grid'], ['dots', 'Dots'], ['none', 'None']]} />
-        {mode === 'color' && (
+        <div className={sec}>
           <div className="space-y-1">
-            <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Colours</div>
-            <select value={paletteId} onChange={(e) => setPaletteId(e.target.value)} className="border border-stone-300 rounded px-2 py-1.5 bg-white" aria-label="Palette">
-              {palettes.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            <div className="flex justify-between text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
+              <span>Size (blocks across, up to)</span>
+              <span className="font-mono">{size}</span>
+            </div>
+            <input type="range" min={2} max={7} value={size} onChange={(e) => setSize(Number(e.target.value))} className="w-full accent-stone-900" aria-label="Size" />
+          </div>
+          <Seg label="Ramps" value={ramps} set={setRamps} options={[['none', 'None'], ['some', 'Some'], ['lots', 'Lots']]} />
+        </div>
+        <div className={sec}>
+          <Seg label="Look" value={mode} set={setMode} options={Object.entries(STYLES).map(([k, v]) => [k, v.label])} />
+          <Seg label="Grid" value={grid} set={setGrid} options={[['lines', 'Triangle'], ['dots', 'Dots'], ['none', 'None']]} />
+          {mode === 'color' && (
+            <div className="space-y-1">
+              <div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Colours</div>
+              <select value={paletteId} onChange={(e) => setPaletteId(e.target.value)} className="w-full border border-stone-300 rounded px-2 py-1.5 bg-white" aria-label="Palette">
+                {palettes.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              {palettes.find((p) => p.id === paletteId) && (
+                <div className="flex gap-1">
+                  {Object.values(palettes.find((p) => p.id === paletteId).roles).map((c) => <span key={c} className="w-6 h-6 rounded border border-black/10" style={{ background: c }} />)}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+        <div className={sec}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-stone-600">How many</span>
+            <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="w-32 border border-stone-300 rounded px-2 py-1.5 bg-white" aria-label="How many">
+              {[6, 12, 24, 48].map((n) => <option key={n} value={n}>{n} shapes</option>)}
             </select>
           </div>
-        )}
-        <div className="flex items-end gap-2 md:col-start-2">
-          <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="border border-stone-300 rounded px-2 py-2 bg-white" aria-label="How many">
-            {[6, 12, 24, 48].map((n) => <option key={n} value={n}>{n} shapes</option>)}
-          </select>
-          <button type="button" onClick={generate} className={`${btnDark} flex-1 py-2.5 text-sm`}>
+          <button type="button" onClick={generate} className={`${btnDark} w-full py-2.5 text-sm`}>
             <Sparkles className="w-4 h-4" /> Generate shapes
           </button>
         </div>
-      </div>
-
-      {results.length > 0 && (
-        <>
-          <div className="bg-white border border-stone-200 rounded p-3 flex flex-wrap items-center gap-2 text-xs">
-            <FileDown className="w-4 h-4" />
-            <span className="font-medium">Worksheet</span>
-            <label className="flex items-center gap-1">
-              <select value={cols} onChange={(e) => setCols(Number(e.target.value))} className="border border-stone-300 rounded px-1.5 py-1 bg-white" aria-label="Columns">
+        {results.length > 0 && (
+          <div className={sec}>
+            <div className="flex items-center gap-1.5"><div className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">Worksheet</div></div>
+            <div className="grid grid-cols-2 gap-2">
+              <select value={cols} onChange={(e) => setCols(Number(e.target.value))} className="border border-stone-300 rounded px-2 py-1.5 bg-white" aria-label="Columns">
                 {[2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n} across</option>)}
               </select>
-            </label>
+              <label className="flex items-center gap-1.5 justify-end">
+                <input type="number" min={3} max={48} value={inches} onChange={(e) => setInches(Math.max(3, Math.min(48, Number(e.target.value) || 8)))} className="w-14 border border-stone-300 rounded px-1.5 py-1 text-right" aria-label="Sheet width in inches" /> in wide
+              </label>
+            </div>
             <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={numbers} onChange={(e) => setNumbers(e.target.checked)} /> Numbers
-            </label>
-            <label className="flex items-center gap-1.5">
-              <input type="number" min={3} max={48} value={inches} onChange={(e) => setInches(Math.max(3, Math.min(48, Number(e.target.value) || 8)))} className="w-14 border border-stone-300 rounded px-1.5 py-1 text-right" aria-label="Sheet width in inches" /> in wide
+              <input type="checkbox" checked={numbers} onChange={(e) => setNumbers(e.target.checked)} /> Number each shape
             </label>
             <button
               type="button"
-              className={btnDark}
+              className={`${btnDark} w-full`}
               onClick={() => downloadText('isometric-worksheet.svg', worksheetSvg(results, { cols, mode, grid: grid === 'none' ? 'none' : grid, numbers, widthIn: inches }))}
             >
               <Download className="w-3.5 h-3.5" /> Download worksheet
             </button>
-            <span className="flex-1" />
-            <button type="button" className={btnLight} onClick={() => onKeep(results)}>
+            <button type="button" className={`${btnLight} w-full`} onClick={() => onKeep(results)}>
               <Heart className="w-3.5 h-3.5" /> Keep all
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 md:gap-3">
-            {results.map((d, i) => (
-              <div key={d.id} className="bg-white border border-stone-200 rounded p-2 flex flex-col gap-1.5">
-                <button type="button" onClick={() => onEdit(d)} className="relative aspect-square rounded overflow-hidden" title="Edit this shape" aria-label={`Edit shape ${i + 1}`}>
-                  <span className="absolute inset-0" dangerouslySetInnerHTML={{ __html: isoSvg(d) }} />
-                </button>
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-stone-500 truncate">#{i + 1} · {TYPE_LABELS[d.kind] || 'Shape'}</span>
-                  <span className="flex items-center">
-                    <button type="button" onClick={() => onKeep([d])} disabled={savedIds.has(d.id)} className="p-1 text-rose-600" aria-label={savedIds.has(d.id) ? 'Kept' : 'Keep this shape'} title="Keep">
-                      <Heart className={`w-3.5 h-3.5 ${savedIds.has(d.id) ? 'fill-rose-600' : ''}`} />
-                    </button>
-                    <button type="button" onClick={() => onEdit(d)} className="p-1 text-stone-600" aria-label="Edit" title="Edit">
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button type="button" onClick={() => downloadText(`isometric-${i + 1}.svg`, isoSvg(d, { widthIn: 4 }))} className="p-1 text-stone-600" aria-label="Download SVG" title="Download SVG">
-                      <Download className="w-3.5 h-3.5" />
-                    </button>
-                  </span>
-                </div>
-              </div>
-            ))}
+        )}
+      </aside>
+
+      <main ref={resultsRef} className="flex-1 min-w-0 md:min-h-0 md:overflow-y-auto p-3 md:p-5 scroll-mt-2">
+        {results.length === 0 ? (
+          <div className="h-full min-h-[200px] flex items-center justify-center text-center text-stone-500 font-serif px-6">
+            <span className="hidden md:inline">Choose shapes and a look on the left, then Generate shapes.</span>
+            <span className="md:hidden">Choose shapes and a look above, then Generate shapes.</span>
           </div>
-        </>
-      )}
+        ) : (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-serif text-base md:text-lg text-stone-900">Generated shapes</span>
+              <span className="font-mono text-[11px] text-stone-500 uppercase">{results.length} shapes · tap one to edit</span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2 md:gap-3">
+              {results.map((d, i) => (
+                <div key={d.id} className="bg-white border border-stone-200 rounded p-2 flex flex-col gap-1.5">
+                  <button type="button" onClick={() => onEdit(d)} className="relative aspect-square rounded overflow-hidden" title="Edit this shape" aria-label={`Edit shape ${i + 1}`}>
+                    <span className="absolute inset-0" dangerouslySetInnerHTML={{ __html: isoSvg(d) }} />
+                  </button>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-stone-500 truncate">#{i + 1} · {TYPE_LABELS[d.kind] || 'Shape'}</span>
+                    <span className="flex items-center">
+                      <button type="button" onClick={() => onKeep([d])} disabled={savedIds.has(d.id)} className="p-1 text-rose-600" aria-label={savedIds.has(d.id) ? 'Kept' : 'Keep this shape'} title="Keep">
+                        <Heart className={`w-3.5 h-3.5 ${savedIds.has(d.id) ? 'fill-rose-600' : ''}`} />
+                      </button>
+                      <button type="button" onClick={() => onEdit(d)} className="p-1 text-stone-600" aria-label="Edit" title="Edit">
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button type="button" onClick={() => downloadText(`isometric-${i + 1}.svg`, isoSvg(d, { widthIn: 4 }))} className="p-1 text-stone-600" aria-label="Download SVG" title="Download SVG">
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </main>
     </div>
   );
 }
