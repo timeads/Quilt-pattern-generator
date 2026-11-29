@@ -313,3 +313,81 @@ export function rotate(pts, rad) {
 }
 
 export { wrapHalf, wrapQuarter };
+
+// ---- edge texture: smooth ↔ roughen -------------------------------------------------------
+/** Resample a closed ring so no edge is longer than `step`, keeping every original corner. */
+function densify(pts, step) {
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[(i + 1) % pts.length];
+    const k = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / step));
+    for (let j = 0; j < k; j++) out.push([x0 + ((x1 - x0) * j) / k, y0 + ((y1 - y0) * j) / k]);
+  }
+  return out;
+}
+function relax(pts, f) {
+  const n = pts.length;
+  return pts.map(([x, y], i) => {
+    const [ax, ay] = pts[(i - 1 + n) % n];
+    const [bx, by] = pts[(i + 1) % n];
+    return [x + f * ((ax + bx) / 2 - x), y + f * ((ay + by) / 2 - y)];
+  });
+}
+function seeded(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * amount −100…100: below 0 roughens the outline like a hand-torn or nibbled edge,
+ * above 0 rounds it off. 0 returns the outline unchanged. `seed` keeps the roughness
+ * pattern the same while the amount changes.
+ */
+export function edgeTexture(pts, amount, seed = 1) {
+  if (!amount || pts.length < 3) return pts.slice();
+  const b = bbox(pts);
+  const size = Math.hypot(b.w, b.h) || 1;
+  if (amount > 0) {
+    // Gaussian blur along the outline (repeated neighbour averaging), then scale back up
+    // about the centre so the piece keeps its area instead of shrinking
+    const t = amount / 100;
+    const step = size / 140;
+    let cur = densify(pts, step);
+    const sigma = (t * size * 0.11) / step; // blur width in samples
+    const passes = Math.min(1500, Math.round(2 * sigma * sigma));
+    for (let p = 0; p < passes; p++) cur = relax(cur, 0.5);
+    const a0 = Math.abs(signedArea(pts));
+    const a1 = Math.abs(signedArea(cur)) || a0;
+    const k = Math.sqrt(a0 / a1);
+    const cx = cur.reduce((sum, q) => sum + q[0], 0) / cur.length;
+    const cy = cur.reduce((sum, q) => sum + q[1], 0) / cur.length;
+    cur = cur.map(([x, y]) => [cx + (x - cx) * k, cy + (y - cy) * k]);
+    return simplify(cur, size * 0.0008);
+  }
+  const r = -amount / 100;
+  const cur = densify(pts, size / 90);
+  const n = cur.length;
+  const rand = seeded(seed);
+  // two octaves of noise: broad wobble plus fine jag, lightly blurred so it reads as paper
+  let noise = Array.from({ length: n }, () => rand() * 2 - 1);
+  const broad = relax(relax(noise.map((v) => [v, 0]), 1), 1).map(([v]) => v * 1.6);
+  noise = noise.map((v, i) => 0.55 * v + 0.45 * broad[i]);
+  const amp = size * 0.035 * r;
+  const ccw = signedArea(cur) > 0 ? 1 : -1;
+  return cur.map(([x, y], i) => {
+    const [ax, ay] = cur[(i - 1 + n) % n];
+    const [bx, by] = cur[(i + 1) % n];
+    const dx = bx - ax, dy = by - ay;
+    const l = Math.hypot(dx, dy) || 1;
+    const nx = (dy / l) * ccw, ny = (-dx / l) * ccw;
+    const d = noise[i] * amp;
+    return [x + nx * d, y + ny * d];
+  });
+}

@@ -5,7 +5,7 @@ import {
   ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronUp, Circle, Copy, Download, FlipHorizontal2, FlipVertical2, Merge,
   MousePointer2, Redo2, RotateCcw, RotateCw, Save, Scissors, Spline, Square, SquaresIntersect, SquaresSubtract, Trash2, Triangle, Undo2,
 } from 'lucide-react';
-import { bbox, ellipse, simplify, union, difference, intersection, toPath, r4 } from './geometry.js';
+import { bbox, ellipse, simplify, union, difference, intersection, toPath, r4, edgeTexture } from './geometry.js';
 import { designSvg, cutSvg } from './compose.js';
 import { downloadText } from '../download.js';
 
@@ -73,6 +73,8 @@ export default function VectorEditor({ doc, setDoc, mode, title, palettes, cuts,
   const [showAdd, setShowAdd] = useState(false);
   const svgRef = useRef(null);
   const drag = useRef(null);
+  const edges = useRef(null); // { key, base, before, out } while the Edges slider is in use
+  const [edgeVal, setEdgeVal] = useState(0);
   const layers = doc.layers;
   const pal = palettes.find((p) => p.id === paletteId);
   const unit = sizeIn / Math.max(doc.W, doc.H); // inches per frame unit
@@ -100,6 +102,28 @@ export default function VectorEditor({ doc, setDoc, mode, title, palettes, cuts,
   };
   const setLayers = (fn, keepSel = true) => commit({ ...doc, layers: fn(layers) }, keepSel);
   const editSel = (fn) => setLayers((ls) => ls.map((l, i) => (sel.includes(i) ? { ...l, pts: roundPts(fn(l.pts, i)) } : l)));
+
+  // ---- edges: smooth ↔ roughen, always worked out from the outline before the slider moved,
+  // so sliding back to 0 restores it and the whole adjustment is one undo step
+  const selKey = sel.join(',');
+  const edgeLive = edges.current && edges.current.key === selKey && edges.current.out === layers;
+  const setEdges = (v) => {
+    let t = edges.current;
+    if (!t || t.key !== selKey || t.out !== layers) {
+      t = { key: selKey, base: layers, out: null };
+      setPast((p) => [...p.slice(-80), doc]);
+      setFuture([]);
+    }
+    const out = t.base.map((l, i) => {
+      if (!sel.includes(i)) return l;
+      const seed = Math.round(Math.abs(l.pts[0][0] * 7919 + l.pts[0][1] * 104729)) + i * 31;
+      return { ...l, pts: roundPts(edgeTexture(l.pts, v, seed)) };
+    });
+    t.out = out;
+    edges.current = t;
+    setEdgeVal(v);
+    setDoc({ ...doc, layers: out });
+  };
 
   // ---- canvas coordinates
   const pad = Math.max(doc.W, doc.H) * 0.12;
@@ -375,6 +399,31 @@ export default function VectorEditor({ doc, setDoc, mode, title, palettes, cuts,
                 <button type="button" className={btnLight} onClick={() => rotateBy(-rotDeg)} aria-label="Rotate left"><RotateCcw className="w-4 h-4" /></button>
                 <NumField label="°" value={rotDeg} step={1} onCommit={(v) => setRotDeg(Math.max(-360, Math.min(360, v)))} />
                 <button type="button" className={btnLight} onClick={() => rotateBy(rotDeg)} aria-label="Rotate right"><RotateCw className="w-4 h-4" /></button>
+              </div>
+            </div>
+
+            <div className={sec}>
+              <div className="flex items-center justify-between">
+                <span className={label}>Edges</span>
+                {edgeLive && edgeVal !== 0 && (
+                  <button type="button" className="underline text-stone-500" onClick={() => setEdges(0)}>Reset</button>
+                )}
+              </div>
+              <input
+                type="range"
+                min={-100}
+                max={100}
+                step={1}
+                value={edgeLive ? edgeVal : 0}
+                onChange={(e) => setEdges(Number(e.target.value))}
+                className="w-full"
+                aria-label="Edges: rough to smooth"
+                aria-valuetext={!edgeLive || edgeVal === 0 ? 'As cut' : edgeVal < 0 ? `Rough ${-edgeVal}` : `Smooth ${edgeVal}`}
+              />
+              <div className="flex justify-between text-stone-500">
+                <span>Rough</span>
+                <span className="font-semibold text-stone-700">{!edgeLive || edgeVal === 0 ? 'As cut' : edgeVal < 0 ? `Rough ${-edgeVal}` : `Smooth ${edgeVal}`}</span>
+                <span>Smooth</span>
               </div>
             </div>
 
