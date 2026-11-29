@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { round, closeRing, sampleArc, transformUnitPoint, mkPoly, UNITS } from './quilt/units.js';
 import BlockImport from './quilt/BlockImport.jsx';
-import { blockSvg } from './quilt/analyze.js';
+import { blockSvg, treeRects, treeSvg, varyTree } from './quilt/analyze.js';
 
 // ============================================================================
 // 1. DETERMINISTIC RNG (FNV-1a + mulberry32 — zero Math.random anywhere)
@@ -874,7 +874,7 @@ function buildSettingShapes(spec) {
       for (let c = 0; c < cols; c++) {
         const bx = ix + c * (cw + sw);
         const by = iy + r * (ch + sw);
-        shapes.push(...instantiateBlock(block, bx, by, cw, ch, `b_${r}_${c}`));
+        shapes.push(...tintBlock(instantiateBlock(block, bx, by, cw, ch, `b_${r}_${c}`), spec, `${r}_${c}`));
         if (c < cols - 1) shapes.push(rect(`sv_${r}_${c}`, 'light', bx + cw, by, sw, ch));
         if (r < rows - 1) shapes.push(rect(`sh_${r}_${c}`, 'light', bx, by + ch, cw, sw));
         if (r < rows - 1 && c < cols - 1) shapes.push(rect(`cn_${r}_${c}`, 'accent', bx + cw, by + ch, sw, sw));
@@ -897,7 +897,7 @@ function buildSettingShapes(spec) {
     for (let c = 0; c < cols; c++) {
       const bx = ix + c * bw;
       if (c % 2 === 1) shapes.push(rect(`bar_${c}`, 'ground', bx, iy, bw, ih));
-      else for (let r = 0; r < rows; r++) shapes.push(...instantiateBlock(block, bx, iy + r * bh, bw, bh, `st_${r}_${c}`));
+      else for (let r = 0; r < rows; r++) shapes.push(...tintBlock(instantiateBlock(block, bx, iy + r * bh, bw, bh, `st_${r}_${c}`), spec, `${r}_${c}`));
     }
   } else if (type === 'medallion') {
     const cx = ix + iw / 2;
@@ -926,12 +926,24 @@ function buildSettingShapes(spec) {
         else if (type === 'light-and-dark') rot = (r + c) % 2 === 0 ? 0 : 2;
         else if (type === 'streak-of-lightning') rot = r % 2 === 0 ? 0 : 1;
         else if (type === 'row') rot = r % 4;
-        shapes.push(...instantiateBlock(rotateBlockSpec(block, rot), bx, by, bw * k, bh * k, `b_${r}_${c}`));
+        shapes.push(...tintBlock(instantiateBlock(rotateBlockSpec(block, rot), bx, by, bw * k, bh * k, `b_${r}_${c}`), spec, `${r}_${c}`));
       }
     }
   }
 
   return clipShapesToRug(shapes, W, H, shape, bIn);
+}
+
+/** Each block its own colours: turn the roles round by a per-block amount (pieces stay distinct). */
+const ROLE_ORDER = ['dark', 'medium', 'light', 'accent', 'ground'];
+function tintBlock(shapes, spec, key) {
+  if (!spec.setting.colorVary) return shapes;
+  const shift = createRng(`${spec.seed}:tint:${key}`).int(0, ROLE_ORDER.length - 1);
+  if (!shift) return shapes;
+  return shapes.map((s) => {
+    const i = ROLE_ORDER.indexOf(s.role);
+    return i < 0 ? s : { ...s, role: ROLE_ORDER[(i + shift) % ROLE_ORDER.length] };
+  });
 }
 
 /**
@@ -1177,6 +1189,21 @@ function buildHousetop(rng, W, H, roles) {
   return shapes;
 }
 
+// A one-off quilt read from a reference image: its cut tree, laid out as is (variation 0)
+// or varied in its style. Roles come from the reference's colours.
+function buildReferenceShapes(spec, W, H) {
+  const ref = spec.chaos.reference;
+  const v = (spec.chaos.refVariation ?? 0) / 100;
+  let n = 0;
+  const rnd = createRng(`${spec.seed}:ref`);
+  const tree = varyTree(ref.tree, v, () => rnd.next());
+  return treeRects(tree, 0, 0, W, H).map((r) => ({
+    id: `ref_${n++}`,
+    role: ref.roles[r.c] || 'dark',
+    rings: [closeRing([[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]])],
+  }));
+}
+
 function applyChaos(baseShapes, spec) {
   const { chaos, rug, palette } = spec;
   if (chaos.mode === 'strict') return baseShapes;
@@ -1218,6 +1245,7 @@ function applyChaos(baseShapes, spec) {
   } else if (chaos.mode === 'chaotic') {
     if (chaos.chaoticSub === 'crazy') shapes = field(buildVoronoiCrazyQuilt(rng, fw, fh, roles, pieces, chaos.evenness ?? 0));
     else if (chaos.chaoticSub === 'sampler') shapes = field(buildSamplerShapes(rng, fw, fh, roles, Math.max(2, Math.round(pieces / 2))));
+    else if (chaos.chaoticSub === 'reference' && chaos.reference?.tree) shapes = field(buildReferenceShapes(spec, fw, fh));
     else shapes = field(buildFractureShapes(rng, fw, fh, roles, pieces));
   }
 
@@ -1275,7 +1303,9 @@ function buildRecipe(spec, shapes) {
   const fieldPieces = shapes.filter((s) => !s.border).length;
   const freeform =
     spec.chaos.mode === 'chaotic'
-      ? `${spec.chaos.chaoticSub === 'crazy' ? 'crazy-quilt' : spec.chaos.chaoticSub} fashion, ${fieldPieces} pieces`
+      ? spec.chaos.chaoticSub === 'reference'
+        ? `after the reference “${spec.chaos.reference?.name || 'a quilt'}”${spec.chaos.refVariation ? ', freely varied' : ''}, ${fieldPieces} pieces`
+        : `${spec.chaos.chaoticSub === 'crazy' ? 'crazy-quilt' : spec.chaos.chaoticSub} fashion, ${fieldPieces} pieces`
       : spec.chaos.stripVariance > 60
       ? 'irregular strips'
       : 'housetop fashion';
@@ -1457,6 +1487,9 @@ export default function PatternRecipesStudio() {
   const [grid, setGrid] = useState(3);
   const [blockSizeIn, setBlockSizeIn] = useState(12);
   const [scaleMix, setScaleMix] = useState('even');
+  const [colorVary, setColorVary] = useState(false);
+  const [refId, setRefId] = useState(null);
+  const [refVariation, setRefVariation] = useState(0);
   const [importOpen, setImportOpen] = useState(false);
   const [symmetry, setSymmetry] = useState('D4');
   const [setting, setSetting] = useState('straight');
@@ -1513,7 +1546,8 @@ export default function PatternRecipesStudio() {
   const isoLib = useSyncedCollection({ storageKey: 'prs.iso.v1', table: 'iso_library', session });
   // Blocks the user added from images (synced like the gallery)
   const blocksLib = useSyncedCollection({ storageKey: 'prs.blocks.v1', table: 'quilt_blocks', session });
-  const myBlocks = blocksLib.items;
+  const myBlocks = useMemo(() => blocksLib.items.filter((b) => b.spec.kind !== 'layout'), [blocksLib.items]);
+  const myLayouts = useMemo(() => blocksLib.items.filter((b) => b.spec.kind === 'layout'), [blocksLib.items]);
   const isoDesigns = useMemo(() => isoLib.items.filter((r) => r.spec.type === 'iso'), [isoLib.items]);
   const [isoIntent, setIsoIntent] = useState(null);
   const clearIsoIntent = useCallback(() => setIsoIntent(null), []);
@@ -1657,6 +1691,7 @@ export default function PatternRecipesStudio() {
         type: useSetting,
         blockSizeIn: opts.blockSizeIn ?? blockSizeIn,
         scaleMix: opts.scaleMix ?? scaleMix,
+        colorVary: opts.colorVary ?? colorVary,
         borderIn: borderStyle === 'none' ? 0 : 3,
         borderStyle,
         borderRole: 'dark',
@@ -1674,6 +1709,10 @@ export default function PatternRecipesStudio() {
         colorRuleBreak,
         pieces,
         evenness,
+        ...(useSub === 'reference' && useMode === 'chaotic' ? (() => {
+          const ref = myLayouts.find((r) => r.id === (opts.refId ?? refId)) || myLayouts[0];
+          return ref ? { reference: { id: ref.id, name: ref.spec.name, tree: ref.spec.tree, roles: ref.spec.roles }, refVariation: opts.refVariation ?? refVariation } : {};
+        })() : {}),
       },
       constraints: { minFeatureIn: MIN_FEATURE_IN, maxColors: 6 },
       parentId: opts.parentId,
@@ -1687,7 +1726,7 @@ export default function PatternRecipesStudio() {
     if (activeRecord) return { ...activeRecord.spec, palette: { name: paletteName, roles: { ...customRoles } } };
     return makeSpec();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeRecord, seed, blockId, myBlocks, blockSizeIn, scaleMix, grid, symmetry, setting, borderStyle, rugIdx, customRoles, paletteName, catalogSeq, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, pieces, evenness, briefInput]);
+  }, [activeRecord, seed, blockId, myBlocks, myLayouts, refId, refVariation, colorVary, blockSizeIn, scaleMix, grid, symmetry, setting, borderStyle, rugIdx, customRoles, paletteName, catalogSeq, mode, chaoticSub, gridJitter, stripVariance, symmetryBreak, colorRuleBreak, pieces, evenness, briefInput]);
 
   const fieldReplaced = layoutReplaced(currentSpec.chaos);
 
@@ -1736,6 +1775,28 @@ export default function PatternRecipesStudio() {
   // Pick a starting seed (historic or modern): applies its whole preset, then batches iterate from it
   const [seedPresetId, setSeedPresetId] = useState('winterthur-1894');
   const applySeedPreset = (id, { randomize = false } = {}) => {
+    if (String(id).startsWith('mine:')) {
+      // one of the user's own references: a block in a plain grid, or a whole quilt to vary
+      const rec = blocksLib.items.find((x) => `mine:${x.id}` === id);
+      if (!rec) return;
+      setSeedPresetId(id);
+      if (rec.spec.kind === 'layout') {
+        setMode('chaotic');
+        setChaoticSub('reference');
+        setRefId(rec.id);
+        if (randomize || refVariation === 0) setRefVariation(35);
+      } else {
+        setBlockId(id);
+        setMode('strict');
+        setSetting('straight');
+      }
+      setBorderStyle('none');
+      if (rec.spec.colors) setCustomRoles({ ...rec.spec.colors });
+      const slug = rec.spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'reference';
+      setSeed(randomize ? `${slug}-${Math.floor(Math.random() * 100000)}` : slug);
+      setActiveId(null);
+      return;
+    }
     const sd = SEED_LIBRARY.find((x) => x.id === id);
     if (!sd) return;
     const pr = sd.preset;
@@ -2110,11 +2171,12 @@ export default function PatternRecipesStudio() {
             </div>
 
             {mode === 'chaotic' && (
-              <div className="grid grid-cols-3 gap-1 pt-1">
+              <div className="grid grid-cols-2 gap-1 pt-1">
                 {[
                   { id: 'crazy', label: 'Crazy Quilt' },
                   { id: 'sampler', label: 'Sampler' },
                   { id: 'fracture', label: 'Fracture' },
+                  { id: 'reference', label: 'From a reference' },
                 ].map((c) => (
                   <button
                     key={c.id}
@@ -2130,7 +2192,49 @@ export default function PatternRecipesStudio() {
               </div>
             )}
 
-            {mode === 'chaotic' && (
+            {mode === 'chaotic' && chaoticSub === 'reference' && (
+              <div className="space-y-2 pt-2 border-t border-stone-200">
+                {myLayouts.length ? (
+                  <>
+                    <select
+                      value={(myLayouts.find((r) => r.id === refId) || myLayouts[0]).id}
+                      onChange={(e) => { setRefId(e.target.value); setActiveId(null); }}
+                      className="w-full border border-stone-300 bg-white rounded px-2 py-1.5"
+                      aria-label="Reference quilt"
+                    >
+                      {myLayouts.map((r) => <option key={r.id} value={r.id}>{r.spec.name} · {r.spec.pieces} pieces</option>)}
+                    </select>
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-[11px] text-stone-600">
+                        <span>Variation</span>
+                        <span className="font-semibold">{refVariation === 0 ? 'As the reference' : refVariation < 40 ? `${refVariation} · close` : refVariation < 75 ? `${refVariation} · loose` : `${refVariation} · free`}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={refVariation}
+                        onChange={(e) => { setRefVariation(Number(e.target.value)); setActiveId(null); }}
+                        className="w-full"
+                        aria-label="Variation from the reference"
+                      />
+                      <p className="text-[11px] text-stone-500 leading-snug">0 lays out the reference itself. Higher values move cuts, swap and recolour pieces, and trade in other parts of the same quilt. Each batch pattern is a new take.</p>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-stone-500 leading-snug">Upload a photo of a one-off quilt (choose Whole quilt) and it shows up here.</p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(true)}
+                  className="w-full px-2.5 py-2 rounded-xl border-2 border-stone-300 bg-white font-semibold flex items-center justify-center gap-1.5 hover:bg-stone-100"
+                >
+                  <ImagePlus className="w-4 h-4" /> Upload a quilt image
+                </button>
+              </div>
+            )}
+
+            {mode === 'chaotic' && chaoticSub !== 'reference' && (
               <div className="space-y-2 pt-2 border-t border-stone-200">
                 {[
                   { label: chaoticSub === 'sampler' ? 'Pieces (blocks ×2)' : 'Pieces', val: pieces, set: setPieces, min: 6, max: 60 },
@@ -2323,6 +2427,15 @@ export default function PatternRecipesStudio() {
                   ))}
                 </div>
               </div>
+              <label className="flex items-center gap-2 pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={colorVary}
+                  disabled={fieldReplaced}
+                  onChange={(e) => { setColorVary(e.target.checked); setActiveId(null); }}
+                />
+                <span>Vary colours block to block</span>
+              </label>
               <p className="text-[11px] text-stone-500 leading-snug">
                 {['sashing', 'on-point', 'strippy', 'medallion'].includes(setting) && scaleMix !== 'even'
                   ? 'Mixed and Feature apply to grid settings (straight, alternate, fence rail…), not this one.'
@@ -2431,8 +2544,17 @@ export default function PatternRecipesStudio() {
                   {SEED_LIBRARY.filter((x) => x.group === g).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
                 </optgroup>
               ))}
+              {blocksLib.items.length > 0 && (
+                <optgroup label="My references">
+                  {blocksLib.items.map((x) => <option key={x.id} value={`mine:${x.id}`}>{x.spec.name}{x.spec.kind === 'layout' ? ' (whole quilt)' : ' (block)'}</option>)}
+                </optgroup>
+              )}
             </select>
-            <p className="text-stone-500 leading-snug">{SEED_LIBRARY.find((x) => x.id === seedPresetId)?.note} Batches iterate from this seed.</p>
+            <p className="text-stone-500 leading-snug">
+              {String(seedPresetId).startsWith('mine:')
+                ? (blocksLib.items.find((x) => `mine:${x.id}` === seedPresetId)?.spec.note || 'Your uploaded reference.')
+                : SEED_LIBRARY.find((x) => x.id === seedPresetId)?.note} Batches iterate from this seed.
+            </p>
             <button
               type="button"
               onClick={randomSeedPreset}
@@ -2728,6 +2850,48 @@ export default function PatternRecipesStudio() {
 
           {tab === 'sources' && (
             <div className="flex-1 overflow-y-auto p-3 md:p-5 max-w-4xl space-y-5">
+              <section className="space-y-3" aria-label="Your references">
+                <div className="flex flex-wrap items-end justify-between gap-2">
+                  <div>
+                    <h2 className="font-display font-extrabold text-2xl tracking-tight">Your references</h2>
+                    <p className="text-xs text-stone-500">Quilts and blocks you've uploaded. Rename them, note where they're from, and use them in the maker.</p>
+                  </div>
+                  <button type="button" onClick={() => setImportOpen(true)} className="btn-cta px-4 py-2 text-sm flex items-center gap-1.5">
+                    <ImagePlus className="w-4 h-4" /> Upload a reference
+                  </button>
+                </div>
+                {blocksLib.items.length === 0 ? (
+                  <p className="card p-4 text-sm text-stone-500">Nothing yet. Upload a photo of a quilt: a repeating block joins your blocks, and a one-off quilt becomes a reference the maker can rebuild or vary.</p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {blocksLib.items.map((rec) => (
+                      <ReferenceCard
+                        key={rec.id}
+                        rec={rec}
+                        roles={customRoles}
+                        onChange={(patch) => blocksLib.update(rec.id, { spec: { ...rec.spec, ...patch } })}
+                        onUse={() => {
+                          if (rec.spec.kind === 'layout') {
+                            setMode('chaotic');
+                            setChaoticSub('reference');
+                            setRefId(rec.id);
+                          } else {
+                            setBlockId(`mine:${rec.id}`);
+                            if (layoutReplaced({ mode, stripVariance, symmetryBreak })) setMode('strict');
+                          }
+                          setActiveId(null);
+                          setTab('studio');
+                        }}
+                        onDelete={() => {
+                          if (!window.confirm(`Delete “${rec.spec.name}”? Patterns already made from it keep their shapes.`)) return;
+                          blocksLib.remove([rec.id]);
+                          if (blockId === `mine:${rec.id}`) setBlockId('shoofly');
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
               <div>
                 <h2 className="font-serif text-lg">Archival Sources & Fellowship Bibliography</h2>
                 <p className="text-xs text-stone-500">Add Winterthur Library clippings or objects and generate cited patterns directly from them.</p>
@@ -2847,21 +3011,35 @@ export default function PatternRecipesStudio() {
 
       {importOpen && (
         <BlockImport
+          initialKind={importOpen === true ? null : importOpen}
           onClose={() => setImportOpen(false)}
-          onAdd={({ name, block, palette }) => {
-            const id = `blk_${uid()}`;
-            blocksLib.add([{ id, name, block, colors: palette || null }]);
+          onAdd={(ref) => {
+            const { name, palette } = ref;
+            const id = `${ref.kind === 'layout' ? 'ref' : 'blk'}_${uid()}`;
+            if (ref.kind === 'layout') {
+              blocksLib.add([{ id, kind: 'layout', name, note: '', image: ref.image, tree: ref.tree, roles: ref.roles, pieces: ref.pieces, aspect: ref.aspect, colors: palette || null }]);
+              setMode('chaotic');
+              setChaoticSub('reference');
+              setRefId(id);
+              setRefVariation(0);
+              setBorderStyle('none');
+            } else {
+              blocksLib.add([{ id, kind: 'block', name, note: '', image: ref.image, block: ref.block, colors: palette || null }]);
+              setBlockId(`mine:${id}`);
+              if (layoutReplaced({ mode, stripVariance, symmetryBreak })) setMode('strict');
+              if (ref.setting) setSetting(ref.setting);
+              setColorVary(!!ref.colourVary);
+              // start big enough that every grid square is at least 1.5" (thin pieces don't tuft well)
+              setBlockSizeIn((v) => Math.max(v, Math.min(36, Math.ceil(ref.block.grid * 1.5))));
+            }
             if (palette) {
               const pid = addPalette({ name: `${name} colours`, roles: palette });
               setPaletteId(pid);
               setCustomRoles({ ...palette });
             }
-            setBlockId(`mine:${id}`);
-            // start big enough that every grid square is at least 1.5" (thin pieces don't tuft well)
-            setBlockSizeIn((v) => Math.max(v, Math.min(36, Math.ceil(block.grid * 1.5))));
             setActiveId(null);
             setImportOpen(false);
-            setNotice({ text: `“${name}” added to your blocks`, noOpen: true });
+            setNotice({ text: `“${name}” added to your ${ref.kind === 'layout' ? 'references' : 'blocks'}`, noOpen: true });
           }}
         />
       )}
@@ -2898,6 +3076,57 @@ export default function PatternRecipesStudio() {
   );
 }
 
+
+// One uploaded reference in Sources: picture, editable name and note, and how to use it.
+function ReferenceCard({ rec, roles, onChange, onUse, onDelete }) {
+  const sp = rec.spec;
+  const [name, setName] = useState(sp.name);
+  const [note, setNote] = useState(sp.note || '');
+  useEffect(() => setName(sp.name), [sp.name]);
+  useEffect(() => setNote(sp.note || ''), [sp.note]);
+  const isLayout = sp.kind === 'layout';
+  const fills = (sp.roles || []).map((r) => roles[r] || '#999');
+  const pic = isLayout ? treeSvg(sp.tree, fills, sp.aspect || 0.75) : blockSvg(sp.block, roles);
+  return (
+    <article className="card p-3 space-y-2 text-xs">
+      <div className="grid grid-cols-2 gap-2">
+        <div className="aspect-square rounded-xl bg-stone-100 overflow-hidden flex items-center justify-center">
+          {sp.image ? <img src={sp.image} alt={`Uploaded image of ${sp.name}`} className="w-full h-full object-contain" /> : <span className="text-stone-400 px-2 text-center">No photo kept</span>}
+        </div>
+        <div className="aspect-square rounded-xl bg-stone-100 p-1.5 flex items-center justify-center [&>svg]:max-h-full" dangerouslySetInnerHTML={{ __html: pic }} />
+      </div>
+      <input
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onBlur={() => { const v = name.trim(); if (v && v !== sp.name) onChange({ name: v }); else setName(sp.name); }}
+        onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+        maxLength={60}
+        className="w-full font-display font-extrabold text-base tracking-tight border-2 border-transparent hover:border-stone-200 focus:border-stone-900 rounded-lg px-1.5 py-0.5"
+        aria-label={`Name of ${sp.name}`}
+      />
+      <div className="px-1.5 text-stone-500">
+        {isLayout ? `Whole quilt · ${sp.pieces} pieces` : `Block · ${sp.block.grid} × ${sp.block.grid} grid`} · added {new Date(sp.createdAt || rec.updatedAt || Date.now()).toLocaleDateString()}
+      </div>
+      <textarea
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        onBlur={() => { if (note !== (sp.note || '')) onChange({ note }); }}
+        rows={2}
+        placeholder="Maker, place, year, where you found it…"
+        className="w-full border-2 border-stone-200 rounded-lg px-2 py-1.5"
+        aria-label={`Notes for ${sp.name}`}
+      />
+      <div className="flex gap-1.5">
+        <button type="button" onClick={onUse} className="flex-1 px-3 py-2 rounded-xl bg-stone-900 text-white font-semibold">
+          {isLayout ? 'Use as reference' : 'Use this block'}
+        </button>
+        <button type="button" onClick={onDelete} className="px-3 py-2 rounded-xl border-2 border-stone-300 bg-white hover:bg-stone-100" aria-label={`Delete ${sp.name}`}>
+          <Trash2 className="w-4 h-4" />
+        </button>
+      </div>
+    </article>
+  );
+}
 
 // Sign in with an emailed one-time code (or the link in the same email). No passwords.
 function AccountPanel({ session, syncState, count, onSync, onClose }) {

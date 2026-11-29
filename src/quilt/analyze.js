@@ -35,7 +35,13 @@ export async function loadImage(file) {
     ctx.fillStyle = '#fff'; // transparent areas read as white, not black
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
-    return { w, h, data: ctx.getImageData(0, 0, w, h).data, url: c.toDataURL('image/jpeg', 0.85) };
+    // a small copy to keep with the reference (shown in Sources)
+    const tk = Math.min(1, 260 / Math.max(w, h));
+    const t = document.createElement('canvas');
+    t.width = Math.round(w * tk);
+    t.height = Math.round(h * tk);
+    t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
+    return { w, h, data: ctx.getImageData(0, 0, w, h).data, url: c.toDataURL('image/jpeg', 0.85), thumb: t.toDataURL('image/jpeg', 0.72) };
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -253,6 +259,12 @@ export function autoRegion(q) {
   };
   const pw = period(bw, bh, true);
   const ph = period(bh, bw, false);
+  // No colour repeat? Blocks whose colours change still sit on a grid of seams running right
+  // across the quilt (rail fence, scrappy quilts): box the first block of that grid.
+  if (pw >= bw && ph >= bh) {
+    const cell = seamGrid(q, { x: x0, y: y0, w: bw, h: bh });
+    if (cell) return { ...cell, trimmed: { x: x0, y: y0, w: bw, h: bh }, repeats: true, byGrid: true };
+  }
   // snap the box to the seams: start on the strongest seam near the trimmed edge, end on the
   // strongest seam near one repeat later (a frame that wasn't fully trimmed shifts everything)
   const prof = seamProfiles(q, { x: x0, y: y0, w: bw, h: bh });
@@ -276,6 +288,35 @@ export function autoRegion(q) {
   const ex = pw < bw ? strongest(prof.cols, sx + pw - 4, sx + pw + 4) : x1;
   const ey = ph < bh ? strongest(prof.rows, sy + ph - 4, sy + ph + 4) : y1;
   return { x: sx, y: sy, w: Math.max(4, ex - sx), h: Math.max(4, ey - sy), trimmed: { x: x0, y: y0, w: bw, h: bh }, repeats: pw < bw || ph < bh };
+}
+
+/** Regularly spaced seams that run (nearly) all the way across and down: a block grid. */
+function seamGrid(q, box) {
+  const prof = seamProfiles(q, box);
+  const lines = (arr, a0, a1, len) => {
+    const hits = [];
+    for (let i = a0 + 2; i < a1 - 1; i++) {
+      const f = Math.max(arr[i - 1] || 0, arr[i], arr[i + 1] || 0) / len;
+      if (f > 0.56) hits.push(i);
+    }
+    const out = [];
+    for (const i of hits) { if (out.length && i - out[out.length - 1].end <= 2) out[out.length - 1].end = i; else out.push({ start: i, end: i }); }
+    return out.map((r) => Math.round((r.start + r.end) / 2));
+  };
+  const regular = (ls, a0, a1) => {
+    if (!ls.length) return null;
+    const pts = [a0, ...ls, a1];
+    const gaps = pts.slice(1).map((v, i) => v - pts[i]);
+    // the block size is the smallest gap; a seam that wasn't picked up leaves a gap of two blocks
+    const unit = Math.min(...gaps);
+    return unit > 6 && unit < (a1 - a0) * 0.75 && gaps.every((g) => Math.abs(g - Math.round(g / unit) * unit) <= unit * 0.2) ? unit : null;
+  };
+  const xs = lines(prof.cols, box.x, box.x + box.w, box.h);
+  const ys = lines(prof.rows, box.y, box.y + box.h, box.w);
+  const cw = regular(xs, box.x, box.x + box.w);
+  const ch = regular(ys, box.y, box.y + box.h);
+  if (!cw || !ch) return null;
+  return { x: box.x, y: box.y, w: cw, h: ch };
 }
 
 function splitBlocks(q, frame, x0, y0, x1, y1) {
@@ -524,3 +565,198 @@ export function blockSvg(block, roles, { tile = 1, size = '100%' } = {}) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${side} ${side}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid meet">${body}</svg>`;
 }
 
+
+// ---- whole-quilt compositions (one-off, non-repeating quilts) ------------------------------
+// A quilt is read as a tree of straight cuts, the way it was pieced: each node splits its
+// rectangle across ('h') or down ('v') at fraction t into a then b; each leaf is one colour.
+//   node: { d: 'h' | 'v', t, a, b }   leaf: { c: colourIndex }
+
+/** Read the region as a cut tree. detail 0…1: more detail keeps smaller pieces. */
+export function decompose(q, region, detail = 0.5) {
+  const { w, labels } = q;
+  const K = q.colors.length;
+  const x0 = Math.max(0, Math.round(region.x)), y0 = Math.max(0, Math.round(region.y));
+  const x1 = Math.min(q.w, Math.round(region.x + region.w)), y1 = Math.min(q.h, Math.round(region.y + region.h));
+  const W = x1 - x0, H = y1 - y0, S = W + 1;
+  const L = (x, y) => labels[(y0 + y) * w + x0 + x];
+  // per-colour 2D prefix sums, and running counts of seams along each column/row
+  const P = Array.from({ length: K }, () => new Int32Array(S * (H + 1)));
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const v = L(x, y);
+    for (let k = 0; k < K; k++) P[k][(y + 1) * S + x + 1] = P[k][y * S + x + 1] + P[k][(y + 1) * S + x] - P[k][y * S + x] + (v === k ? 1 : 0);
+  }
+  const VE = new Int32Array(S * (H + 1)); // VE[x][y]: seams between columns x-1|x over rows < y
+  const HE = new Int32Array((H + 1) * S); // HE[y][x]: seams between rows y-1|y over columns < x
+  for (let x = 1; x < W; x++) for (let y = 0; y < H; y++) VE[x * (H + 1) + y + 1] = VE[x * (H + 1) + y] + (L(x - 1, y) !== L(x, y) ? 1 : 0);
+  for (let y = 1; y < H; y++) for (let x = 0; x < W; x++) HE[y * S + x + 1] = HE[y * S + x] + (L(x, y - 1) !== L(x, y) ? 1 : 0);
+  const hist = (ax, ay, bx, by) => {
+    const out = new Array(K);
+    for (let k = 0; k < K; k++) out[k] = P[k][by * S + bx] - P[k][ay * S + bx] - P[k][by * S + ax] + P[k][ay * S + ax];
+    return out;
+  };
+  const imp = (h) => { let s = 0, m = 0; for (const v of h) { s += v; if (v > m) m = v; } return s - m; };
+  const top = (h) => h.indexOf(Math.max(...h));
+  const minSide = Math.max(2, Math.round(Math.min(W, H) * (0.04 - detail * 0.03)));
+  const pure = 0.9 + detail * 0.08;
+  const wob = Math.max(1, Math.round(Math.min(W, H) * 0.012)); // how far a hand-cut seam wanders
+  let leaves = 0;
+  const split = (ax, ay, bx, by, depth) => {
+    const h = hist(ax, ay, bx, by);
+    const area = (bx - ax) * (by - ay);
+    const parentImp = imp(h);
+    if (depth > 14 || parentImp <= area * (1 - pure) || (bx - ax < 2 * minSide && by - ay < 2 * minSide)) { leaves++; return { c: top(h) }; }
+    // Prefer cuts that run along a real seam for most of their length (hand-cut seams wander a
+    // pixel or two, so a seam counts on the line or either side of it); colour purity breaks ties
+    // and finds cuts where there is no seam (a gradual change).
+    let best = null;
+    const consider = (d, at, seamCount, len, hA, hB) => {
+      const seam = Math.min(1, seamCount / len);
+      const gain = (parentImp - imp(hA) - imp(hB)) / area;
+      const score = seam + gain * 1.5;
+      if (!best || score > best.score) best = { d, at, seam, gain, score };
+    };
+    const vSeam = (x) => (x > 0 && x < W ? VE[x * (H + 1) + by] - VE[x * (H + 1) + ay] : 0);
+    const hSeam = (y) => (y > 0 && y < H ? HE[y * S + bx] - HE[y * S + ax] : 0);
+    const band = (f, at) => { let s = 0; for (let i = at - wob; i <= at + wob; i++) s += f(i); return s; };
+    for (let x = ax + minSide; x <= bx - minSide; x++) {
+      const hl = hist(ax, ay, x, by);
+      consider('v', x, band(vSeam, x), by - ay, hl, h.map((v, k) => v - hl[k]));
+    }
+    for (let y = ay + minSide; y <= by - minSide; y++) {
+      const ht = hist(ax, ay, bx, y);
+      consider('h', y, band(hSeam, y), bx - ax, ht, h.map((v, k) => v - ht[k]));
+    }
+    const seamMin = 0.6 - detail * 0.3;
+    if (!best || (best.seam < seamMin && best.gain < 0.06 - detail * 0.04)) { leaves++; return { c: top(h) }; }
+    if (best.d === 'v') {
+      const a = split(ax, ay, best.at, by, depth + 1), b = split(best.at, ay, bx, by, depth + 1);
+      return merge({ d: 'v', t: (best.at - ax) / (bx - ax), a, b });
+    }
+    const a = split(ax, ay, bx, best.at, depth + 1), b = split(ax, best.at, bx, by, depth + 1);
+    return merge({ d: 'h', t: (best.at - ay) / (by - ay), a, b });
+  };
+  // two halves of one colour are one piece
+  const merge = (n) => (n.a.c != null && n.a.c === n.b.c ? { c: n.a.c } : n);
+  const tree = roundTree(split(0, 0, W, H, 0));
+  return { tree, pieces: countLeaves(tree), aspect: W / H };
+}
+
+const roundTree = (n) => (n.c != null ? n : { d: n.d, t: Math.round(n.t * 1000) / 1000, a: roundTree(n.a), b: roundTree(n.b) });
+export const countLeaves = (n) => (n.c != null ? 1 : countLeaves(n.a) + countLeaves(n.b));
+
+/** Rectangles of a cut tree laid into x, y, w, h. */
+export function treeRects(n, x, y, w, h, out = []) {
+  if (n.c != null) { out.push({ x, y, w, h, c: n.c }); return out; }
+  if (n.d === 'v') {
+    treeRects(n.a, x, y, w * n.t, h, out);
+    treeRects(n.b, x + w * n.t, y, w * (1 - n.t), h, out);
+  } else {
+    treeRects(n.a, x, y, w, h * n.t, out);
+    treeRects(n.b, x, y + h * n.t, w, h * (1 - n.t), out);
+  }
+  return out;
+}
+
+export function treeSvg(tree, fills, aspect = 1, size = '100%') {
+  const W = 100 * Math.min(1, aspect), H = 100 * Math.min(1, 1 / aspect);
+  const body = treeRects(tree, 0, 0, W, H)
+    .map((r) => `<rect x="${r.x.toFixed(3)}" y="${r.y.toFixed(3)}" width="${r.w.toFixed(3)}" height="${r.h.toFixed(3)}" fill="${fills[r.c] || '#999'}" stroke="${fills[r.c] || '#999'}" stroke-width="0.15"/>`)
+    .join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid meet">${body}</svg>`;
+}
+
+/**
+ * A new composition in the reference's style. v 0…1: 0 is the reference itself; small values nudge
+ * cut positions and swap neighbours; larger ones recolour pieces, turn cuts and swap in other
+ * parts of the reference (so the new quilt is made of the reference's own kinds of motifs).
+ */
+export function varyTree(tree, v, rng) {
+  if (!v) return tree;
+  const subtrees = [];
+  const collect = (n, depth) => { if (n.c == null) { subtrees.push({ n, depth }); collect(n.a, depth + 1); collect(n.b, depth + 1); } };
+  collect(tree, 0);
+  // each colour's share of the area, so recolouring keeps the reference's balance
+  // (an accent stays an accent; it doesn't flood a big bar)
+  const share = {};
+  const areas = (n, w, h) => {
+    if (n.c != null) { share[n.c] = (share[n.c] || 0) + w * h; return; }
+    if (n.d === 'v') { areas(n.a, w * n.t, h); areas(n.b, w * (1 - n.t), h); } else { areas(n.a, w, h * n.t); areas(n.b, w, h * (1 - n.t)); }
+  };
+  areas(tree, 1, 1);
+  const pickColour = (c, avoid, area) => {
+    const opts = Object.keys(share).map(Number).filter((k) => k !== c && k !== avoid && share[k] >= area * 0.5);
+    if (!opts.length) return c;
+    const tot = opts.reduce((s2, k) => s2 + share[k], 0);
+    let r = rng() * tot;
+    for (const k of opts) { r -= share[k]; if (r <= 0) return k; }
+    return opts[opts.length - 1];
+  };
+  const clone = (n) => JSON.parse(JSON.stringify(n));
+  const walk = (n, depth, sibling, w, h) => {
+    if (n.c != null) {
+      const area = w * h;
+      return rng() < v * 0.3 * Math.max(0, 1 - area * 6) ? { c: pickColour(n.c, sibling?.c, area) } : { c: n.c };
+    }
+    if (depth > 0 && subtrees.length > 2 && rng() < v * v * 0.35) {
+      // swap in another part of the reference with about as much going on in it
+      const own = countLeaves(n);
+      const near = subtrees.filter((s2) => s2.n !== n && Math.abs(s2.depth - depth) <= 2 && countLeaves(s2.n) >= own * 0.5 && countLeaves(s2.n) <= own * 2 + 1);
+      if (near.length) return walk(clone(near[Math.floor(rng() * near.length)].n), depth + 1, sibling, w, h);
+    }
+    const d = depth >= 2 && rng() < v * 0.12 ? (n.d === 'v' ? 'h' : 'v') : n.d;
+    const t = Math.min(0.92, Math.max(0.08, n.t + (rng() - 0.5) * v * 0.45));
+    const swap = rng() < v * 0.3;
+    const [a0, b0] = swap ? [n.b, n.a] : [n.a, n.b];
+    const ta = swap ? 1 - t : t;
+    const [wa, ha, wb, hb] = d === 'v' ? [w * ta, h, w * (1 - ta), h] : [w, h * ta, w, h * (1 - ta)];
+    const a = walk(a0, depth + 1, b0, wa, ha);
+    const b = walk(b0, depth + 1, a, wb, hb);
+    return a.c != null && a.c === b.c ? { c: a.c } : { d, t: ta, a, b };
+  };
+  return walk(tree, 0, null, 1, 1);
+}
+
+// ---- how neighbouring blocks relate (turned? recoloured?) ---------------------------------
+/**
+ * Compare the boxed block with the blocks to its right and below, at each quarter turn, by
+ * shape alone (colours can be swapped). Suggests a setting and whether colours change per block.
+ */
+export function neighbourPattern(q, region) {
+  const G = 14;
+  const at = (box, u, v) => {
+    const x = Math.min(q.w - 1, Math.max(0, Math.floor(box.x + u * box.w)));
+    const y = Math.min(q.h - 1, Math.max(0, Math.floor(box.y + v * box.h)));
+    return q.labels[y * q.w + x];
+  };
+  const turn = (u, v, r) => (r === 90 ? [v, 1 - u] : r === 180 ? [1 - u, 1 - v] : r === 270 ? [1 - v, u] : [u, v]);
+  const compare = (b, r) => {
+    const K = q.colors.length;
+    const m = Array.from({ length: K }, () => new Array(K).fill(0));
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+      const u = (i + 0.5) / G, v = (j + 0.5) / G;
+      const [bu, bv] = turn(u, v, r);
+      m[at(region, u, v)][at(b, bu, bv)]++;
+    }
+    const tot = G * G;
+    const fwd = m.reduce((s, row) => s + Math.max(...row), 0) / tot;
+    const rev = m[0].map((_, k) => Math.max(...m.map((row) => row[k]))).reduce((s, x) => s + x, 0) / tot;
+    // the same colours, or new ones? (does each colour mostly map to itself)
+    let same = 0;
+    m.forEach((row, k) => { if (row.indexOf(Math.max(...row)) === k) same += row[k]; });
+    return { score: Math.min(fwd, rev), sameColours: same / tot > 0.6 };
+  };
+  const out = [];
+  for (const b of [{ ...region, x: region.x + region.w }, { ...region, y: region.y + region.h }]) {
+    if (b.x + b.w > q.w + 2 || b.y + b.h > q.h + 2) continue;
+    const res = [0, 90, 180, 270].map((r) => ({ r, ...compare(b, r) }));
+    const best = res.reduce((a, c) => (c.score > a.score + 0.02 ? c : a));
+    if (best.score >= 0.8) out.push({ turn: best.r, straight: res[0].score, ...best });
+  }
+  if (!out.length) return null;
+  const turned = out.some((o) => (o.turn === 90 || o.turn === 270) && o.score > o.straight + 0.08);
+  const half = !turned && out.some((o) => o.turn === 180 && o.score > o.straight + 0.08);
+  return {
+    setting: turned ? 'fence-rail' : half ? 'light-and-dark' : 'straight',
+    colourVary: out.some((o) => !o.sameColours),
+  };
+}
