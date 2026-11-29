@@ -1,5 +1,5 @@
 // Vector editor for paper cuts: edit single cuts and combined designs with standard vector tools.
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical,
   ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronUp, Circle, Copy, Download, FlipHorizontal2, FlipVertical2, Merge,
@@ -347,6 +347,8 @@ export default function VectorEditor({ doc, setDoc, mode, title, palettes, cuts,
 
   const selNames = sel.length === 1 ? (layers[sel[0]]?.name || `Piece ${sel[0] + 1}`) : `${sel.length} pieces`;
   const bg = doc.background || { shape: 'none', color: null };
+  const clipOn = mode === 'design' && !!bg.clip;
+  const clipId = useId().replace(/:/g, '');
   const swatches = pal ? Object.values(pal.roles) : [];
 
   const tools = [
@@ -516,10 +518,22 @@ export default function VectorEditor({ doc, setDoc, mode, title, palettes, cuts,
                 <button key={k} type="button" className={seg(bg.shape === k)} onClick={() => {
                   const W = k === 'square' || k === 'circle' ? Math.max(doc.W, doc.H) : doc.W;
                   const H = k === 'square' || k === 'circle' ? Math.max(doc.W, doc.H) : doc.H;
-                  commit({ ...doc, W, H, background: { shape: k, color: k === 'none' ? null : bg.color || '#F3EEE4' } });
+                  commit({ ...doc, W, H, background: { shape: k, color: k === 'none' ? null : bg.color || '#F3EEE4', clip: !!bg.clip } });
                 }}>{l}</button>
               ))}
             </div>
+            <label className="flex items-start gap-2 pt-0.5">
+              <input
+                type="checkbox"
+                checked={!!bg.clip}
+                onChange={(e) => commit({ ...doc, background: { ...bg, clip: e.target.checked } })}
+                className="mt-0.5"
+              />
+              <span>
+                Crop at the rug edge
+                <span className="block text-stone-500">Pieces stay whole, so you can move them back later. The faint part shows what's cropped.</span>
+              </span>
+            </label>
             {bg.shape !== 'none' && (
               <div className="flex items-center gap-2">
                 <input type="color" value={bg.color || '#F3EEE4'} onChange={(e) => commit({ ...doc, background: { ...bg, color: e.target.value } })} className="w-10 h-8 border border-stone-300 rounded" aria-label="Background colour" />
@@ -589,17 +603,39 @@ export default function VectorEditor({ doc, setDoc, mode, title, palettes, cuts,
             <rect x={0} y={0} width={doc.W} height={doc.H} fill="none" stroke="#d6d3d1" strokeWidth={hs * 0.15} strokeDasharray={`${hs * 0.6} ${hs * 0.4}`} />
             {bg.shape === 'circle' && <circle cx={doc.W / 2} cy={doc.H / 2} r={Math.min(doc.W, doc.H) / 2} fill={bg.color} />}
             {(bg.shape === 'square' || bg.shape === 'rect') && <rect x={0} y={0} width={doc.W} height={doc.H} fill={bg.color} />}
+            {clipOn && (
+              <>
+                <defs>
+                  <clipPath id={clipId}>
+                    {bg.shape === 'circle'
+                      ? <circle cx={doc.W / 2} cy={doc.H / 2} r={Math.min(doc.W, doc.H) / 2} />
+                      : <rect x={0} y={0} width={doc.W} height={doc.H} />}
+                  </clipPath>
+                </defs>
+                {/* the cropped-off overhang, faint, still grabbable */}
+                <g opacity={0.22} aria-hidden="true">
+                  {layers.map((l, i) => (
+                    <path key={i} d={toPath(l.pts, 4)} fill={l.color} onPointerDown={(e) => pickLayer(e, i)} style={{ cursor: tool === 'select' ? 'move' : 'pointer' }} />
+                  ))}
+                </g>
+              </>
+            )}
             {layers.map((l, i) => (
               <path
                 key={i}
                 d={toPath(l.pts, 4)}
                 fill={l.color}
-                stroke={sel.includes(i) ? '#2563eb' : 'none'}
-                strokeWidth={hs * 0.18}
+                clipPath={clipOn ? `url(#${clipId})` : undefined}
                 onPointerDown={(e) => pickLayer(e, i)}
                 style={{ cursor: tool === 'select' ? 'move' : 'pointer' }}
               />
             ))}
+            {/* selection outlines sit above the crop so the whole piece stays visible */}
+            <g pointerEvents="none">
+              {sel.map((i) => layers[i] && (
+                <path key={i} d={toPath(layers[i].pts, 4)} fill="none" stroke="#2563eb" strokeWidth={hs * 0.18} />
+              ))}
+            </g>
             {/* transform box */}
             {box && tool === 'select' && (
               <g>

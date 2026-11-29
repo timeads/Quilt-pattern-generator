@@ -6,7 +6,7 @@
 import {
   area, bbox, centroid, ellipse, halfPlane, intersection, difference, union, isSimple,
   morph, normalize, resample, simplify, transform, toPath, r4,
-  principalAxis, edgeAngle, rotate, wrapQuarter,
+  principalAxis, edgeAngle, rotate, wrapQuarter, rugOutline, cropTo,
 } from './geometry.js';
 
 export function rng(seed) {
@@ -365,7 +365,11 @@ export function designSvg(design, { longestIn = null } = {}) {
   let bg = '';
   if (background.shape === 'circle') bg = `<circle cx="${W / 2}" cy="${H / 2}" r="${Math.min(W, H) / 2}" fill="${background.color}"/>`;
   else if (background.shape !== 'none') bg = `<rect width="${W}" height="${H}" fill="${background.color}"/>`;
-  const body = layers.map((l) => `<path d="${toPath(l.pts, 4)}" fill="${l.color}"/>`).join('');
+  // background.clip crops pieces at the rug edge; the stored pieces keep their full outline
+  const clip = background.clip ? rugOutline(W, H, background) : null;
+  const body = layers
+    .flatMap((l) => (clip ? cropTo(l.pts, clip) : [l.pts]).map((pts) => `<path d="${toPath(pts, 4)}" fill="${l.color}"/>`))
+    .join('');
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" ${size}>${bg}${body}</svg>`;
 }
 

@@ -391,3 +391,18 @@ export function edgeTexture(pts, amount, seed = 1) {
     return [x + nx * d, y + ny * d];
   });
 }
+
+// ---- rug edge crop (non-destructive: only applied when drawing or exporting) -----------------
+/** The rug's outline for a design: its circle, or the frame for square/rect/no background. */
+export function rugOutline(W, H, background) {
+  if (background?.shape === 'circle') return ellipse(W / 2, H / 2, Math.min(W, H) / 2, Math.min(W, H) / 2, 160);
+  return [[0, 0], [W, 0], [W, H], [0, H]];
+}
+/** Every piece of `pts` that lies inside `clip` (a piece can split in two at the edge). */
+export function cropTo(pts, clip) {
+  try {
+    return polygonClipping.intersection(asPoly(pts), asPoly(clip)).map((poly) => poly[0].slice(0, -1)).filter((r) => r.length >= 3);
+  } catch {
+    return [pts];
+  }
+}

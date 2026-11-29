@@ -241,3 +241,11 @@ body .uppercase.tracking-wide {
     padding: 0.35rem 0.7rem;
   }
 }
+/* Highlighted rows (the selected layer, the chosen palette) inside a coloured panel */
+.gen-panel .bg-amber-50 {
+  background: var(--gen-sel);
+  color: var(--gen-sel-fg);
+}
+.gen-panel .bg-amber-50 :is(.text-stone-400, .text-stone-500, .text-stone-600, .text-stone-700) {
+  color: color-mix(in srgb, var(--gen-sel-fg) 70%, transparent);
+}
